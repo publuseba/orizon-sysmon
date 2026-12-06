@@ -1,0 +1,1677 @@
+#!/usr/bin/env python3
+
+"""
+Orizon System Monitor  (osys v1.0)
+A Windows 11 style Task Manager for Orizon OS (Debian 12 base).
+
+Pages: Processes | Performance | App history | Startup apps | Users | Details | Services
+Requires: python3, python3-gi, gir1.2-gtk-3.0, python3-psutil, policykit-1 (for services),
+          breeze-icon-theme (KDE icons), fonts-noto-color-emoji (flags)
+"""
+import os
+import sys
+import json
+import time
+import shlex
+import getpass
+import platform
+import datetime
+import socket
+import threading
+import subprocess
+import signal
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+APP_NAME = "Orizon System Monitor"
+APP_VERSION = "v1.0"
+VERSION_LABEL = "osys " + APP_VERSION
+APP_ID = "org.freesof.OrizonSysmon"
+ICON_NAME = "orizon-sysmon"
+
+if "--version" in sys.argv:
+    print(VERSION_LABEL)
+    sys.exit(0)
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gtk, Gdk, GLib, Gio, GObject, PangoCairo
+import psutil
+import i18n
+import flags
+
+CFG_DIR = os.path.join(GLib.get_user_config_dir(), "orizon-sysmon")
+CFG_FILE = os.path.join(CFG_DIR, "config.json")
+HIST_FILE = os.path.join(CFG_DIR, "history.json")
+
+CSS = b"""
+.nav { background: transparent; }
+.nav row { padding: 9px 10px; margin: 2px 8px; border-radius: 6px; }
+.nav row:selected { background: alpha(@theme_selected_bg_color, 0.22); color: @theme_fg_color; }
+.page-title { font-size: 17pt; font-weight: 600; }
+.stat-value { font-size: 17pt; }
+.dim { opacity: 0.6; }
+.small { font-size: 8pt; }
+.perf-tile { padding: 16px 10px 14px 10px; border-radius: 10px; background-image: none; box-shadow: none;
+             border: 1px solid alpha(@theme_fg_color, 0.14); background-color: alpha(@theme_fg_color, 0.04); }
+.perf-tile:hover { background-color: alpha(@theme_selected_bg_color, 0.14);
+                   border-color: alpha(@theme_selected_bg_color, 0.55); }
+.tile-name { font-size: 12pt; font-weight: 600; }
+.lang-row { padding: 5px 8px; }
+.hero-value { font-size: 34pt; font-weight: 300; }
+.section-title { font-size: 12pt; font-weight: 600; }
+progressbar trough, progressbar progress { min-height: 8px; border-radius: 4px; }
+progressbar.big trough, progressbar.big progress { min-height: 14px; border-radius: 7px; }
+"""
+
+
+MENU_ICONS = {
+    "end_task": "process-stop",
+    "end_tree": "edit-delete",
+    "start": "media-playback-start",
+    "stop": "media-playback-stop",
+    "restart": "view-refresh",
+}
+
+PAGES = [
+    ("processes", "view-list-symbolic"),
+    ("performance", "utilities-system-monitor-symbolic"),
+    ("app_history", "document-open-recent-symbolic"),
+    ("startup", "system-run-symbolic"),
+    ("users", "system-users-symbolic"),
+    ("details", "view-list-bullet-symbolic"),
+    ("services", "preferences-system-symbolic"),
+]
+
+PROC_ATTRS = ["pid", "name", "username", "cpu_percent", "memory_info", "num_threads",
+              "status", "cmdline", "io_counters", "cpu_times"]
+INTERPRETERS = {"python", "python3", "java", "node", "bash", "sh", "perl", "ruby", "mono", "wine"}
+NOT_APPS = {"env", "sh", "bash", "dash", "flatpak", "snap", "pkexec", "sudo"}
+RUNNING_STATES = {"running", "sleeping", "idle", "disk-sleep", "waking", "parked"}
+STOPPED_STATES = {"stopped", "tracing-stop"}
+
+COL_CPU = (0.07, 0.49, 0.73)
+COL_MEM = (0.55, 0.07, 0.68)
+COL_DISK = (0.30, 0.65, 0.10)
+COL_NET = (0.65, 0.31, 0.18)
+
+
+def _hex(c):
+    return "#%02x%02x%02x" % tuple(int(round(v * 255)) for v in c)
+
+
+CSS += "".join(
+    f"progressbar.{n} progress {{ background-image: none; background-color: {_hex(c)}; border-color: {_hex(c)}; }}\n"
+    f"progressbar.{n} trough {{ background-color: alpha({_hex(c)}, 0.16); border-color: transparent; }}\n"
+    for n, c in (("bar-cpu", COL_CPU), ("bar-mem", COL_MEM), ("bar-disk", COL_DISK), ("bar-net", COL_NET))
+).encode()
+
+
+def load_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def save_json(path, data):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def fmt_bytes(n, rate=False):
+    n = float(n)
+    units = ["B", "KB", "MB", "GB", "TB"]
+    i = 0
+    while n >= 1024 and i < len(units) - 1:
+        n /= 1024
+        i += 1
+    s = f"{n:.0f}" if (i == 0 or n >= 100) else f"{n:.1f}"
+    return f"{s} {units[i]}" + ("/s" if rate else "")
+
+
+def fmt_rate(n):
+    return "0 MB/s" if n < 1 else fmt_bytes(n, True)
+
+
+def fmt_cpu(p):
+    return f"{p:.1f}%" if p >= 0.05 else "0%"
+
+
+def fmt_hms(sec):
+    s = int(sec)
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+def fmt_uptime(sec):
+    d, r = divmod(int(sec), 86400)
+    h, r = divmod(r, 3600)
+    m, s = divmod(r, 60)
+    return f"{d}:{h:02d}:{m:02d}:{s:02d}"
+
+
+def heat(pct):
+    """Windows-style yellow/orange cell tint that grows with load."""
+    a = max(0.0, min(1.0, pct / 100.0))
+    alpha = 0.0 if pct < 0.05 else 0.12 + 0.55 * (a ** 0.6)
+    return Gdk.RGBA(1.0, 0.72, 0.0, alpha)
+
+
+def cpu_model():
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as f:
+            for line in f:
+                if line.lower().startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    return platform.processor() or "CPU"
+
+
+def parse_desktop(path):
+    kv = {}
+    try:
+        in_entry = False
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("["):
+                    in_entry = (line == "[Desktop Entry]")
+                    continue
+                if in_entry and "=" in line and not line.startswith("#"):
+                    k, v = line.split("=", 1)
+                    kv.setdefault(k.strip(), v.strip())
+    except Exception:
+        pass
+    return kv
+
+
+def set_desktop_keys(text, keys):
+    """Set keys inside the [Desktop Entry] section, keeping everything else intact."""
+    lines = text.splitlines()
+    out, in_entry, done, header_idx = [], False, set(), None
+    for line in lines:
+        s = line.strip()
+        if s.startswith("["):
+            if in_entry:
+                for k, v in keys.items():
+                    if k not in done:
+                        out.append(f"{k}={v}")
+                        done.add(k)
+            in_entry = (s == "[Desktop Entry]")
+            if in_entry:
+                header_idx = len(out)
+        elif in_entry and "=" in s:
+            k = s.split("=", 1)[0].strip()
+            if k in keys:
+                out.append(f"{k}={keys[k]}")
+                done.add(k)
+                continue
+        out.append(line)
+    if in_entry:
+        for k, v in keys.items():
+            if k not in done:
+                out.append(f"{k}={v}")
+    if header_idx is None:
+        out = ["[Desktop Entry]"] + [f"{k}={v}" for k, v in keys.items()] + out
+    return "\n".join(out) + "\n"
+
+
+class AppCatalog:
+    """Maps executable names to (display name, icon) using installed .desktop files."""
+
+    def __init__(self):
+        self.map = {}
+        try:
+            for ai in Gio.AppInfo.get_all():
+                exe = ai.get_executable()
+                if not exe:
+                    continue
+                base = os.path.basename(exe)
+                if base in NOT_APPS or base in self.map:
+                    continue
+                icon = ai.get_icon()
+                iname = None
+                if isinstance(icon, Gio.ThemedIcon) and icon.get_names():
+                    iname = icon.get_names()[0]
+                self.map[base] = (ai.get_display_name(), iname or "application-x-executable")
+        except Exception:
+            pass
+
+    def lookup(self, name, cmd):
+        cands = []
+        if cmd:
+            b = os.path.basename(cmd[0])
+            cands.append(b)
+            if b in INTERPRETERS and len(cmd) > 1:
+                cands.append(os.path.basename(cmd[1]))
+        cands.append(name)
+        for c in cands:
+            e = self.map.get(c)
+            if e:
+                return e
+        return None
+
+
+def emoji_font_ok():
+    """True when the Noto Color Emoji font is installed (flags are drawn from it)."""
+    try:
+        fams = PangoCairo.font_map_get_default().list_families()
+        return any(f.get_name() == "Noto Color Emoji" for f in fams)
+    except Exception:
+        return False
+
+
+EMOJI_OK = None
+
+
+class FlagImage(Gtk.Box):
+    """Country flag for a language code: Noto Color Emoji flag, cairo-drawn flag as a fallback."""
+
+    def __init__(self, code, w=24, h=16):
+        super().__init__()
+        global EMOJI_OK
+        if EMOJI_OK is None:
+            EMOJI_OK = emoji_font_ok()
+        self.flag_code = code
+        self.set_halign(Gtk.Align.CENTER)
+        self.set_valign(Gtk.Align.CENTER)
+        self.label = Gtk.Label()
+        self.label.set_no_show_all(True)
+        self.area = Gtk.DrawingArea()
+        self.area.set_size_request(w, h)
+        self.area.set_no_show_all(True)
+        self.area.connect("draw", self.on_draw)
+        self.pack_start(self.label, False, False, 0)
+        self.pack_start(self.area, False, False, 0)
+        self.set_code(code)
+
+    def set_code(self, code):
+        self.flag_code = code
+        em = flags.emoji(code) if EMOJI_OK else None
+        if em:
+            self.label.set_markup(f'<span font_family="Noto Color Emoji" size="14000">{em}</span>')
+            self.area.hide()
+            self.label.show()
+        else:
+            self.label.hide()
+            self.area.show()
+            self.area.queue_draw()
+
+    def on_draw(self, widget, cr):
+        try:
+            flags.draw_flag(cr, self.flag_code, widget.get_allocated_width(), widget.get_allocated_height())
+        except Exception:
+            traceback.print_exc()
+        return False
+
+
+DEVICE_ICONS = {
+    "cpu": ["cpu", "preferences-system-performance", "computer"],
+    "memory": ["memory", "media-memory", "drive-removable-media", "drive-harddisk"],
+    "disk": ["drive-harddisk", "drive-harddisk-symbolic", "drive-removable-media"],
+    "ethernet": ["network-wired", "network-wired-activated", "network-workgroup"],
+    "wifi": ["network-wireless", "network-wireless-connected-100", "network-wireless-signal-excellent"],
+}
+
+
+class DeviceIcon(Gtk.Image):
+    """Hardware icon (CPU, memory, disk, network) taken from the KDE / Breeze icon theme."""
+
+    def __init__(self, kind, color=None, size=56):
+        super().__init__()
+        self.kind, self.size = None, size
+        self.set_pixel_size(size)
+        self.set_halign(Gtk.Align.CENTER)
+        self.set_valign(Gtk.Align.CENTER)
+        self.set_kind(kind)
+
+    def set_kind(self, kind):
+        if kind != self.kind:
+            self.kind = kind
+            names = DEVICE_ICONS.get(kind, DEVICE_ICONS["cpu"])
+            self.set_from_gicon(Gio.ThemedIcon.new_from_names(names), Gtk.IconSize.DIALOG)
+            self.set_pixel_size(self.size)
+
+
+class StatBox(Gtk.Box):
+    def __init__(self, win, key, hero=False):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.cap = Gtk.Label(xalign=0)
+        self.cap.get_style_context().add_class("dim")
+        self.val = Gtk.Label(xalign=0, label="—")
+        self.val.get_style_context().add_class("hero-value" if hero else "stat-value")
+        self.pack_start(self.cap, False, False, 0)
+        self.pack_start(self.val, False, False, 0)
+        win.reg(lambda: self.cap.set_text(win.t(key)))
+
+    def set(self, text):
+        self.val.set_text(text)
+
+
+class BarRow(Gtk.Box):
+    """caption | progress bar | value: one row of the device detail pages."""
+
+    def __init__(self, cls, cap_width=0, val_width=0):
+        super().__init__(spacing=10)
+        self.cap = Gtk.Label(xalign=0)
+        self.cap.set_ellipsize(3)
+        if cap_width:
+            self.cap.set_width_chars(cap_width)
+            self.cap.set_max_width_chars(cap_width)
+        self.bar = Gtk.ProgressBar()
+        self.bar.get_style_context().add_class(cls)
+        self.bar.set_valign(Gtk.Align.CENTER)
+        self.val = Gtk.Label(xalign=1)
+        if val_width:
+            self.val.set_width_chars(val_width)
+        self.pack_start(self.cap, False, False, 0)
+        self.pack_start(self.bar, True, True, 0)
+        self.pack_start(self.val, False, False, 0)
+
+    def set(self, frac, text):
+        self.bar.set_fraction(max(0.0, min(1.0, frac)))
+        self.val.set_text(text)
+
+
+class PerfTile(Gtk.FlowBoxChild):
+    """Device tile on the Performance page: icon + name + one live line. Click opens the device details."""
+
+    def __init__(self, win, dev, kind, color, name_key, words, on_open):
+        super().__init__()
+        self.dev, self.words, self.name_key, self.win = dev, words, name_key, win
+        self.keywords = ""
+        self.btn = Gtk.Button()
+        self.btn.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn.get_style_context().add_class("perf-tile")
+        self.btn.set_size_request(190, -1)
+        self.btn.connect("clicked", lambda b: on_open(dev))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.icon = DeviceIcon(kind, color, 56)
+        self.name = Gtk.Label()
+        self.name.get_style_context().add_class("tile-name")
+        self.sub = Gtk.Label(label="—")
+        self.sub.get_style_context().add_class("dim")
+        self.sub.set_ellipsize(3)
+        self.sub.set_max_width_chars(24)
+        box.pack_start(self.icon, False, False, 0)
+        box.pack_start(self.name, False, False, 0)
+        box.pack_start(self.sub, False, False, 0)
+        self.btn.add(box)
+        self.add(self.btn)
+        win.reg(self.retranslate)
+
+    def retranslate(self):
+        txt = self.win.t(self.name_key)
+        self.name.set_text(txt)
+        self.keywords = (txt + " " + self.words).lower()
+
+    def set_sub(self, text):
+        self.sub.set_text(text)
+        self.sub.set_tooltip_text(text)
+
+
+class PerfPanel(Gtk.Box):
+    """Detail view of one device: back button, icon, title, big figure(s), usage bar, statistics
+    and a device specific section (per-core load, memory split, drives, network adapters)."""
+
+    def __init__(self, win, name_key, kind, bar_cls, stat_keys, on_back, hero=1, big_bar=True, section_key=None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.set_border_width(8)
+        head = Gtk.Box(spacing=10)
+        self.back = Gtk.Button()
+        self.back.set_image(Gtk.Image.new_from_icon_name("go-previous-symbolic", Gtk.IconSize.BUTTON))
+        self.back.set_always_show_image(True)
+        self.back.connect("clicked", lambda b: on_back())
+        win.reg(lambda: self.back.set_label(win.t("back")))
+        self.icon = DeviceIcon(kind, None, 32)
+        self.title = Gtk.Label(xalign=0)
+        self.title.get_style_context().add_class("page-title")
+        self.sub = Gtk.Label(xalign=1)
+        self.sub.get_style_context().add_class("dim")
+        self.sub.set_ellipsize(3)
+        head.pack_start(self.back, False, False, 0)
+        head.pack_start(self.icon, False, False, 0)
+        head.pack_start(self.title, False, False, 0)
+        head.pack_end(self.sub, True, True, 0)
+        self.pack_start(head, False, False, 0)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        body.set_border_width(6)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.add(body)
+        self.pack_start(sw, True, True, 0)
+
+        self.stats = {}
+        heroes = Gtk.Box(spacing=72)
+        for k in stat_keys[:hero]:
+            sb = StatBox(win, k, hero=True)
+            heroes.pack_start(sb, False, False, 0)
+            self.stats[k] = sb
+        body.pack_start(heroes, False, False, 4)
+
+        self.bar = None
+        if big_bar:
+            self.bar = Gtk.ProgressBar()
+            self.bar.get_style_context().add_class(bar_cls)
+            self.bar.get_style_context().add_class("big")
+            body.pack_start(self.bar, False, False, 0)
+
+        rest = stat_keys[hero:]
+        if rest:
+            grid = Gtk.Grid(column_spacing=48, row_spacing=12)
+            for i, k in enumerate(rest):
+                sb = StatBox(win, k)
+                grid.attach(sb, i % 4, i // 4, 1, 1)
+                self.stats[k] = sb
+            body.pack_start(grid, False, False, 0)
+
+        self.extra = None
+        if section_key:
+            body.pack_start(Gtk.Separator(), False, False, 2)
+            section = Gtk.Label(xalign=0)
+            section.get_style_context().add_class("section-title")
+            win.reg(lambda: section.set_text(win.t(section_key)))
+            body.pack_start(section, False, False, 0)
+            self.extra = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            body.pack_start(self.extra, False, False, 0)
+        win.reg(lambda: self.title.set_text(win.t(name_key)))
+
+    def set_bar(self, frac):
+        if self.bar:
+            self.bar.set_fraction(max(0.0, min(1.0, frac)))
+
+
+class MainWindow(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app)
+        self.set_default_size(1120, 720)
+        self.set_icon_name(ICON_NAME)
+        self.hooks = []
+        self.query = ""
+        self.cfg = load_json(CFG_FILE, {})
+        self.lang = self.cfg.get("lang") if self.cfg.get("lang") in i18n.TR else i18n.detect()
+        self.me = getpass.getuser()
+        self.catalog = AppCatalog()
+        self.ncpu = psutil.cpu_count() or 1
+        self.nphys = psutil.cpu_count(logical=False) or self.ncpu
+        self.mem_total = psutil.virtual_memory().total
+        psutil.cpu_percent(None)
+        psutil.cpu_percent(None, percpu=True)
+
+        self.rows, self.app_pids = [], {}
+        self.prev_io, self.prev_ct = {}, {}
+        self.pit, self.dit, self.uit, self.hit, self.sit = {}, {}, {}, {}, {}
+        self.pexpanded = False
+        self.svc_cache, self.svc_busy = [], False
+        self.prev_dio = self.prev_nio = None
+        self.net_kind = "ethernet"
+        self.last_t = time.monotonic()
+        self.tick_n = 0
+
+        hist = load_json(HIST_FILE, {})
+        self.hist_since = hist.get("since") or datetime.datetime.now().isoformat(timespec="seconds")
+        self.hist_apps = hist.get("apps", {})
+
+        self.cpu_name = cpu_model()
+        self.disk_dev, self.disk_total = "", 0
+        for part in psutil.disk_partitions():
+            if part.mountpoint == "/":
+                self.disk_dev = part.device
+                try:
+                    self.disk_total = psutil.disk_usage("/").total
+                except Exception:
+                    pass
+        self.iface = self.pick_iface()
+        self.net_kind = self.iface_kind(self.iface)
+
+        self.build_ui()
+        self.retranslate()
+        self.connect("delete-event", self.on_close)
+        self.connect("key-press-event", self.on_key)
+        GLib.timeout_add(1000, self.tick)
+        self.tick()
+
+
+    def t(self, key):
+        return i18n.TR[self.lang].get(key, key)
+
+    def reg(self, fn):
+        self.hooks.append(fn)
+        fn()
+
+    def retranslate(self):
+        for fn in self.hooks:
+            try:
+                fn()
+            except Exception:
+                pass
+        self.set_title(self.t("title"))
+        GLib.set_application_name(self.t("title"))
+        self.search.set_placeholder_text(self.t("search"))
+        self.update_lang_button()
+        self.refresh_startup()
+        self.apply_services(self.svc_cache)
+        self.render_page(self.stack.get_visible_child_name())
+
+    def set_lang(self, code):
+        if code not in i18n.TR:
+            return
+        self.lang = code
+        self.cfg["lang"] = code
+        save_json(CFG_FILE, self.cfg)
+        self.retranslate()
+
+    def update_lang_button(self):
+        self.lang_flag.set_code(self.lang)
+        self.lang_code.set_text(i18n.short(self.lang))
+        self.lang_btn.set_tooltip_text(self.t("language"))
+        for row in self.lang_list.get_children():
+            row.check.set_text("✓" if row.code == self.lang else "")
+
+
+    def build_ui(self):
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        hb = Gtk.HeaderBar()
+        hb.set_show_close_button(True)
+        self.search = Gtk.SearchEntry()
+        self.search.set_size_request(380, -1)
+        self.search.connect("changed", self.on_search)
+        self.search.connect("stop-search", lambda e: e.set_text(""))
+        hb.set_custom_title(self.search)
+
+
+        self.lang_btn = Gtk.MenuButton()
+        btn_box = Gtk.Box(spacing=7)
+        self.lang_flag = FlagImage(self.lang, 24, 16)
+        self.lang_code = Gtk.Label()
+        btn_box.pack_start(self.lang_flag, False, False, 0)
+        btn_box.pack_start(self.lang_code, False, False, 0)
+        self.lang_btn.add(btn_box)
+        pop = Gtk.Popover()
+        self.lang_list = Gtk.ListBox()
+        self.lang_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        for code, name in i18n.NAMES:
+            row = Gtk.ListBoxRow()
+            row.code = code
+            rb = Gtk.Box(spacing=10)
+            rb.get_style_context().add_class("lang-row")
+            rb.pack_start(FlagImage(code, 24, 16), False, False, 0)
+            rb.pack_start(Gtk.Label(label=name, xalign=0), True, True, 0)
+            cl = Gtk.Label(label=i18n.short(code), xalign=1)
+            cl.get_style_context().add_class("dim")
+            cl.set_width_chars(7)
+            rb.pack_start(cl, False, False, 0)
+            row.check = Gtk.Label(label="")
+            row.check.set_width_chars(2)
+            rb.pack_start(row.check, False, False, 0)
+            row.add(rb)
+            self.lang_list.add(row)
+        self.lang_list.connect("row-activated", lambda lb, r: (self.set_lang(r.code), pop.popdown()))
+        lsw = Gtk.ScrolledWindow()
+        lsw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        lsw.set_min_content_width(300)
+        lsw.set_min_content_height(420)
+        lsw.add(self.lang_list)
+        lsw.show_all()
+        pop.add(lsw)
+        self.lang_btn.set_popover(pop)
+        hb.pack_end(self.lang_btn)
+        self.set_titlebar(hb)
+
+        root = Gtk.Box()
+        self.add(root)
+
+
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        side.set_size_request(230, -1)
+        self.nav = Gtk.ListBox()
+        self.nav.set_selection_mode(Gtk.SelectionMode.BROWSE)
+        self.nav.get_style_context().add_class("nav")
+        for key, icon in PAGES:
+            row = Gtk.ListBoxRow()
+            row.page = key
+            box = Gtk.Box(spacing=12)
+            box.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), False, False, 0)
+            lbl = Gtk.Label(xalign=0)
+            box.pack_start(lbl, True, True, 0)
+            row.add(box)
+            self.reg(lambda l=lbl, k=key: l.set_text(self.t(k)))
+            self.nav.add(row)
+        side.pack_start(self.nav, True, True, 6)
+        ver = Gtk.Label(label=VERSION_LABEL, xalign=0)
+        ver.set_margin_start(14)
+        ver.set_margin_bottom(10)
+        ver.get_style_context().add_class("dim")
+        ver.get_style_context().add_class("small")
+        side.pack_end(ver, False, False, 0)
+        root.pack_start(side, False, False, 0)
+        root.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
+
+
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        root.pack_start(content, True, True, 0)
+        self.stack = Gtk.Stack()
+        content.pack_start(self.stack, True, True, 0)
+
+        self.build_processes()
+        self.build_performance()
+        self.build_history()
+        self.build_startup()
+        self.build_users()
+        self.build_details()
+        self.build_services()
+
+        self.show_all()
+        self.nav.connect("row-selected", self.on_nav)
+        self.nav.select_row(self.nav.get_row_at_index(0))
+
+    def page(self, name, title_key, buttons):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(14)
+        top = Gtk.Box(spacing=6)
+        title = Gtk.Label(xalign=0)
+        title.get_style_context().add_class("page-title")
+        self.reg(lambda: title.set_text(self.t(title_key)))
+        top.pack_start(title, True, True, 0)
+        for bkey, cb in buttons + [("run_task", self.run_task)]:
+            btn = Gtk.Button()
+            self.reg(lambda b=btn, k=bkey: b.set_label(self.t(k)))
+            btn.connect("clicked", lambda b, f=cb: f())
+            top.pack_start(btn, False, False, 0)
+        box.pack_start(top, False, False, 0)
+        self.stack.add_named(box, name)
+        return box
+
+    def scrolled(self, child):
+        sw = Gtk.ScrolledWindow()
+        sw.set_shadow_type(Gtk.ShadowType.IN)
+        sw.add(child)
+        return sw
+
+    def col(self, view, key, idx, align=0.0, sort=None, bg=None, width=None):
+        r = Gtk.CellRendererText()
+        r.set_property("xalign", align)
+        c = Gtk.TreeViewColumn("", r, text=idx)
+        if bg is not None:
+            c.add_attribute(r, "cell-background-rgba", bg)
+        c.set_resizable(True)
+        c.set_alignment(align)
+        if sort is not None:
+            c.set_sort_column_id(sort)
+        if width:
+            c.set_min_width(width)
+        self.reg(lambda: c.set_title(self.t(key)))
+        view.append_column(c)
+        return c
+
+    def pid_col(self, view, idx, blank_zero=False):
+        r = Gtk.CellRendererText()
+        r.set_property("xalign", 1.0)
+        c = Gtk.TreeViewColumn("PID", r, text=idx)
+        c.set_alignment(1.0)
+        c.set_sort_column_id(idx)
+        c.set_resizable(True)
+        c.set_min_width(80)
+        if blank_zero:
+            c.set_cell_data_func(r, lambda col, cell, m, it, d: cell.set_property(
+                "text", str(m.get_value(it, idx)) if m.get_value(it, idx) else ""))
+        view.append_column(c)
+        return c
+
+    def matches(self, *texts):
+        """Search box: True when the query is empty or occurs in any of the texts."""
+        q = self.query
+        return (not q) or any(q in str(t).lower() for t in texts if t is not None)
+
+    def mk_visible(self, cols):
+
+        return lambda model, it, data=None: True
+
+    def mk_view(self, store, cols):
+        filt = store.filter_new()
+        filt.set_visible_func(self.mk_visible(cols))
+        srt = Gtk.TreeModelSort(model=filt)
+        view = Gtk.TreeView(model=srt)
+        view.set_enable_search(False)
+        return view, filt, srt
+
+    def selected(self, view, col):
+        model, it = view.get_selection().get_selected()
+        return model.get_value(it, col) if it else None
+
+    def popup(self, view, ev, items):
+        if ev.button != 3:
+            return False
+        res = view.get_path_at_pos(int(ev.x), int(ev.y))
+        if res:
+            view.get_selection().select_path(res[0])
+        menu = Gtk.Menu()
+        for key, cb in items:
+            mi = Gtk.MenuItem()
+            row = Gtk.Box(spacing=10)
+            row.pack_start(Gtk.Image.new_from_icon_name(MENU_ICONS.get(key, "application-x-executable"),
+                                                        Gtk.IconSize.MENU), False, False, 0)
+            row.pack_start(Gtk.Label(label=self.t(key), xalign=0), True, True, 0)
+            mi.add(row)
+            mi.connect("activate", lambda m, f=cb: f())
+            menu.append(mi)
+        menu.show_all()
+        menu.popup_at_pointer(ev)
+        return True
+
+
+    def build_processes(self):
+        box = self.page("processes", "processes", [("end_task", self.end_task_proc)])
+        self.pstore = Gtk.TreeStore(str, str, float, str, GObject.TYPE_INT64, str, float, str, str,
+                                    Gdk.RGBA, Gdk.RGBA, Gdk.RGBA, str, int)
+        self.pview, self.pfilter, self.psort = self.mk_view(self.pstore, [0])
+        self.psort.set_sort_column_id(0, Gtk.SortType.ASCENDING)
+
+        c = Gtk.TreeViewColumn()
+        pr = Gtk.CellRendererPixbuf()
+        tr = Gtk.CellRendererText()
+        c.pack_start(pr, False)
+        c.pack_start(tr, True)
+        c.add_attribute(pr, "icon-name", 12)
+        c.add_attribute(tr, "text", 0)
+        c.add_attribute(tr, "weight", 13)
+        c.set_sort_column_id(0)
+        c.set_resizable(True)
+        c.set_expand(True)
+        c.set_min_width(260)
+        self.reg(lambda: c.set_title(self.t("name")))
+        self.pview.append_column(c)
+        self.col(self.pview, "status", 1, 0.0, 1, None, 110)
+        self.col(self.pview, "cpu", 3, 1.0, 2, 9, 90)
+        self.col(self.pview, "memory", 5, 1.0, 4, 10, 110)
+        self.col(self.pview, "disk", 7, 1.0, 6, 11, 110)
+
+        self.g_apps = self.pstore.append(None, self.prow("", "", 0, 0, 0, "g:apps", None, True))
+        self.g_bg = self.pstore.append(None, self.prow("", "", 0, 0, 0, "g:bg", None, True))
+        self.pview.connect("button-press-event", lambda v, e: self.popup(
+            v, e, [("end_task", self.end_task_proc)]))
+        box.pack_start(self.scrolled(self.pview), True, True, 0)
+
+    def prow(self, name, status, cpu, mem, disk, key, icon, group=False):
+        mem_pct = mem / self.mem_total * 100.0 * 3 if self.mem_total else 0
+        return [name, status, cpu, fmt_cpu(cpu), int(mem), fmt_bytes(mem), disk, fmt_rate(disk), key,
+                heat(cpu), heat(mem_pct), heat(min(100.0, disk / (20 * 1024 * 1024) * 100)),
+                icon or "", 700 if group else 400]
+
+    def status_text(self, st, blank=True):
+        if st in STOPPED_STATES:
+            return self.t("stopped")
+        if st in RUNNING_STATES:
+            return "" if blank else self.t("running")
+        return st or ""
+
+    def update_processes(self):
+        apps, bg = {}, []
+        for r in self.rows:
+            if r["app"]:
+                if not self.matches(r["app"]):
+                    continue
+                a = apps.get(r["app"])
+                if not a:
+                    a = apps[r["app"]] = {"icon": r["icon"], "pids": [], "cpu": 0.0, "mem": 0,
+                                          "disk": 0.0, "status": r["status"]}
+                a["pids"].append(r["pid"])
+                a["cpu"] += r["cpu"]
+                a["mem"] += r["mem"]
+                a["disk"] += r["disk"]
+            elif self.matches(r["name"], r["pid"]):
+                bg.append(r)
+        self.app_pids = {"a:" + n: a["pids"] for n, a in apps.items()}
+        seen = set()
+
+        def upsert(key, parent, vals):
+            seen.add(key)
+            it = self.pit.get(key)
+            if it is None:
+                self.pit[key] = self.pstore.append(parent, vals)
+            else:
+                self.pstore.set(it, list(range(14)), vals)
+
+        for n, a in apps.items():
+            upsert("a:" + n, self.g_apps,
+                   self.prow(n, self.status_text(a["status"]), a["cpu"], a["mem"], a["disk"], "a:" + n, a["icon"]))
+        for r in bg:
+            upsert("p:%d" % r["pid"], self.g_bg,
+                   self.prow(r["name"], self.status_text(r["status"]), r["cpu"], r["mem"], r["disk"],
+                             "p:%d" % r["pid"], None))
+        for key in [k for k in self.pit if k not in seen]:
+            self.pstore.remove(self.pit.pop(key))
+
+        def agg(items):
+            return (sum(x["cpu"] for x in items), sum(x["mem"] for x in items), sum(x["disk"] for x in items))
+        ac, am, ad = agg(list(apps.values()))
+        bc, bm, bd = agg(bg)
+        self.pstore.set(self.g_apps, list(range(14)),
+                        self.prow(f"{self.t('apps')} ({len(apps)})", "", ac, am, ad, "g:apps", None, True))
+        self.pstore.set(self.g_bg, list(range(14)),
+                        self.prow(f"{self.t('background')} ({len(bg)})", "", bc, bm, bd, "g:bg", None, True))
+        if not self.pexpanded and self.rows:
+            self.pview.expand_all()
+            self.pexpanded = True
+
+    def kill_pids(self, pids, tree=False):
+        targets, denied = set(), False
+        for pid in pids:
+            try:
+                p = psutil.Process(pid)
+                targets.add(p)
+                if tree:
+                    targets.update(p.children(recursive=True))
+            except psutil.Error:
+                pass
+        for p in targets:
+            try:
+                p.terminate()
+            except psutil.AccessDenied:
+                denied = True
+            except psutil.Error:
+                pass
+        if denied:
+            self.error(self.t("need_root"))
+
+    def end_task_proc(self, tree=False):
+        key = self.selected(self.pview, 8)
+        if not key or key.startswith("g:"):
+            return
+        if key.startswith("a:"):
+            self.kill_pids(self.app_pids.get(key, []), tree)
+        else:
+            self.kill_pids([int(key[2:])], tree)
+
+
+    def build_performance(self):
+        box = self.page("performance", "performance", [])
+        self.perf_pages = Gtk.Stack()
+        self.perf_pages.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.perf_pages.set_transition_duration(140)
+
+
+        self.tile_flow = Gtk.FlowBox()
+        self.tile_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.tile_flow.set_homogeneous(True)
+        self.tile_flow.set_valign(Gtk.Align.START)
+        self.tile_flow.set_min_children_per_line(1)
+        self.tile_flow.set_max_children_per_line(6)
+        self.tile_flow.set_row_spacing(12)
+        self.tile_flow.set_column_spacing(12)
+        self.tile_flow.set_margin_top(8)
+        self.tile_flow.set_margin_bottom(8)
+        self.tile_flow.set_margin_start(4)
+        self.tile_flow.set_margin_end(4)
+        self.tile_flow.set_filter_func(self.tile_filter)
+        self.tile_cpu = PerfTile(self, "cpu", "cpu", COL_CPU, "cpu", "cpu processor", self.open_device)
+        self.tile_mem = PerfTile(self, "mem", "memory", COL_MEM, "memory", "memory ram", self.open_device)
+        self.tile_disk = PerfTile(self, "disk", "disk", COL_DISK, "disk", "disk drive ssd hdd", self.open_device)
+        self.tile_net = PerfTile(self, "net", self.net_kind, COL_NET, "network",
+                                 "network ethernet wi-fi wifi lan", self.open_device)
+        for tile in (self.tile_cpu, self.tile_mem, self.tile_disk, self.tile_net):
+            self.tile_flow.add(tile)
+        tsw = Gtk.ScrolledWindow()
+        tsw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        tsw.add(self.tile_flow)
+        self.perf_pages.add_named(tsw, "devices")
+
+
+        self.perf_stack = Gtk.Stack()
+        self.pan_cpu = PerfPanel(self, "cpu", "cpu", "bar-cpu",
+                                 ["utilization", "speed", "processes", "threads", "uptime", "cores"],
+                                 self.close_device, section_key="logical_cpus")
+        self.pan_mem = PerfPanel(self, "memory", "memory", "bar-mem",
+                                 ["in_use", "available", "cached", "total"],
+                                 self.close_device, section_key="memory")
+        self.pan_disk = PerfPanel(self, "disk", "disk", "bar-disk",
+                                  ["utilization", "read", "write", "total"],
+                                  self.close_device, section_key="drives")
+        self.pan_net = PerfPanel(self, "network", self.net_kind, "bar-net",
+                                 ["received", "sent", "address"],
+                                 self.close_device, hero=2, big_bar=False, section_key="adapters")
+        self.pan_cpu.sub.set_text(self.cpu_name)
+        self.pan_mem.sub.set_text(fmt_bytes(self.mem_total))
+        self.pan_disk.sub.set_text(f"{self.disk_dev}  {fmt_bytes(self.disk_total)}".strip())
+        self.pan_net.sub.set_text(self.iface or "")
+        self.build_cpu_cores()
+        self.build_mem_rows()
+        self.build_disk_rows()
+        self.build_adapters()
+        for name, pan in (("cpu", self.pan_cpu), ("mem", self.pan_mem),
+                          ("disk", self.pan_disk), ("net", self.pan_net)):
+            self.perf_stack.add_named(pan, name)
+        self.perf_pages.add_named(self.perf_stack, "detail")
+        self.perf_pages.set_visible_child_name("devices")
+        box.pack_start(self.perf_pages, True, True, 0)
+
+
+    def build_cpu_cores(self):
+        """One load bar per logical processor, filled column by column."""
+        grid = Gtk.Grid(column_spacing=36, row_spacing=6)
+        grid.set_column_homogeneous(True)
+        cols = 1 if self.ncpu <= 4 else (2 if self.ncpu <= 16 else 3)
+        rows = (self.ncpu + cols - 1) // cols
+        self.core_rows = []
+        for i in range(self.ncpu):
+            row = BarRow("bar-cpu", cap_width=3, val_width=5)
+            row.cap.set_text(str(i))
+            row.set(0.0, "0%")
+            grid.attach(row, i // rows, i % rows, 1, 1)
+            self.core_rows.append(row)
+        self.pan_cpu.extra.pack_start(grid, False, False, 0)
+
+    def build_mem_rows(self):
+        self.mem_rows = {}
+        for k in ("in_use", "cached", "free", "swap"):
+            row = BarRow("bar-mem", cap_width=16, val_width=22)
+            self.reg(lambda r=row, key=k: r.cap.set_text(self.t(key)))
+            self.pan_mem.extra.pack_start(row, False, False, 0)
+            self.mem_rows[k] = row
+
+    def build_disk_rows(self):
+        self.disk_names, self.disk_rows = [], {}
+
+    def build_adapters(self):
+        """Table of network adapters: icon, name, address, link speed, totals since boot."""
+        self.ad_names, self.ad_rows = [], {}
+        self.ad_grid = Gtk.Grid(column_spacing=24, row_spacing=10)
+        for col, key in ((1, "name"), (2, "address"), (3, "speed"), (4, "received"), (5, "sent")):
+            lbl = Gtk.Label(xalign=0)
+            lbl.get_style_context().add_class("dim")
+            self.reg(lambda l=lbl, k=key: l.set_text(self.t(k)))
+            self.ad_grid.attach(lbl, col, 0, 1, 1)
+        self.pan_net.extra.pack_start(self.ad_grid, False, False, 0)
+
+    def refresh_disk_rows(self):
+        parts, seen = [], {}
+        try:
+            plist = psutil.disk_partitions(all=False)
+        except Exception:
+            plist = []
+        for pt in plist:
+            if pt.fstype in ("squashfs", "tmpfs", "devtmpfs", "overlay") or \
+                    pt.mountpoint.startswith(("/snap", "/var/lib/docker")):
+                continue
+            old = seen.get(pt.device)
+            if old is None or len(pt.mountpoint) < len(old.mountpoint):
+                seen[pt.device] = pt
+        parts = sorted(seen.values(), key=lambda x: (x.mountpoint != "/", x.mountpoint))
+        names = [pt.mountpoint for pt in parts]
+        box = self.pan_disk.extra
+        if names != self.disk_names:
+            for r in self.disk_rows.values():
+                r.destroy()
+            self.disk_rows, self.disk_names = {}, names
+            for pt in parts:
+                row = BarRow("bar-disk", cap_width=18, val_width=24)
+                row.cap.set_text(pt.mountpoint)
+                row.set_tooltip_text(f"{pt.device}  ({pt.fstype})")
+                box.pack_start(row, False, False, 0)
+                self.disk_rows[pt.mountpoint] = row
+            box.show_all()
+        for pt in parts:
+            try:
+                u = psutil.disk_usage(pt.mountpoint)
+            except Exception:
+                continue
+            self.disk_rows[pt.mountpoint].set(u.percent / 100.0, f"{fmt_bytes(u.used)} / {fmt_bytes(u.total)}")
+
+    def refresh_adapters(self):
+        try:
+            stats = psutil.net_if_stats()
+            addrs = psutil.net_if_addrs()
+            io = psutil.net_io_counters(pernic=True)
+        except Exception:
+            return
+        names = sorted(n for n in stats if n != "lo")
+        if names != self.ad_names:
+            for widgets in self.ad_rows.values():
+                for w in widgets["all"]:
+                    w.destroy()
+            self.ad_rows, self.ad_names = {}, names
+            for r, n in enumerate(names, 1):
+                icon = DeviceIcon(self.iface_kind(n), None, 24)
+                name = Gtk.Label(label=n, xalign=0)
+                name.get_style_context().add_class("tile-name")
+                cells = [Gtk.Label(xalign=0) for _ in range(4)]
+                self.ad_grid.attach(icon, 0, r, 1, 1)
+                self.ad_grid.attach(name, 1, r, 1, 1)
+                for c, lbl in enumerate(cells, 2):
+                    self.ad_grid.attach(lbl, c, r, 1, 1)
+                self.ad_rows[n] = {"cells": cells, "all": [icon, name] + cells}
+            self.ad_grid.show_all()
+        for n in names:
+            ip = "—"
+            for a in addrs.get(n, []):
+                if a.family == socket.AF_INET:
+                    ip = a.address
+                    break
+            st, c = stats[n], io.get(n)
+            vals = [ip, f"{st.speed} Mbit/s" if st.speed else "—",
+                    fmt_bytes(c.bytes_recv) if c else "—", fmt_bytes(c.bytes_sent) if c else "—"]
+            for lbl, v in zip(self.ad_rows[n]["cells"], vals):
+                lbl.set_text(v)
+            for w in self.ad_rows[n]["all"]:
+                w.set_sensitive(st.isup)
+
+    def open_device(self, dev):
+        self.perf_stack.set_visible_child_name(dev)
+        self.perf_pages.set_visible_child_name("detail")
+
+    def close_device(self):
+        self.perf_pages.set_visible_child_name("devices")
+
+    def tile_filter(self, child, *data):
+        q = self.query
+        return (not q) or (q in child.keywords) or (q in child.sub.get_text().lower())
+
+    @staticmethod
+    def iface_kind(iface):
+        if iface and (iface.startswith(("wl", "wlan")) or os.path.isdir(f"/sys/class/net/{iface}/wireless")):
+            return "wifi"
+        return "ethernet"
+
+    def pick_iface(self):
+        """Busiest real network interface (skips lo and virtual bridges/containers when possible)."""
+        try:
+            stats = psutil.net_if_stats()
+            io = psutil.net_io_counters(pernic=True)
+        except Exception:
+            return ""
+        virt = ("lo", "veth", "docker", "br-", "virbr", "vnet", "tun", "tap", "vmnet", "vboxnet")
+        best, best_key = "", None
+        for n, st in stats.items():
+            if n == "lo" or not st.isup:
+                continue
+            c = io.get(n)
+            traffic = (c.bytes_sent + c.bytes_recv) if c else 0
+            key = (not n.startswith(virt), traffic)
+            if best_key is None or key > best_key:
+                best, best_key = n, key
+        return best
+
+    def update_perf(self, dt, nproc, nthr):
+        cpu = psutil.cpu_percent(None)
+        try:
+            fq = psutil.cpu_freq()
+            ghz = fq.current / 1000.0 if fq else 0.0
+        except Exception:
+            ghz = 0.0
+        up = time.time() - psutil.boot_time()
+        s = self.pan_cpu.stats
+        self.pan_cpu.set_bar(cpu / 100.0)
+        s["utilization"].set(f"{cpu:.0f}%")
+        s["speed"].set(f"{ghz:.2f} GHz" if ghz else "—")
+        s["processes"].set(str(nproc))
+        s["threads"].set(str(nthr))
+        s["uptime"].set(fmt_uptime(up))
+        s["cores"].set(f"{self.nphys} / {self.ncpu}")
+        self.tile_cpu.set_sub(f"{cpu:.0f}%" + (f"  ·  {ghz:.2f} GHz" if ghz else ""))
+        try:
+            for row, v in zip(self.core_rows, psutil.cpu_percent(None, percpu=True)):
+                row.set(v / 100.0, f"{v:.0f}%")
+        except Exception:
+            pass
+
+        vm = psutil.virtual_memory()
+        used = vm.total - vm.available
+        cached = getattr(vm, "cached", 0)
+        self.pan_mem.set_bar(vm.percent / 100.0)
+        s = self.pan_mem.stats
+        s["in_use"].set(fmt_bytes(used))
+        s["available"].set(fmt_bytes(vm.available))
+        s["cached"].set(fmt_bytes(cached))
+        s["total"].set(fmt_bytes(vm.total))
+        tot = float(vm.total or 1)
+        mr = self.mem_rows
+        mr["in_use"].set(used / tot, fmt_bytes(used))
+        mr["cached"].set(cached / tot, fmt_bytes(cached))
+        mr["free"].set(vm.free / tot, fmt_bytes(vm.free))
+        try:
+            sw = psutil.swap_memory()
+            mr["swap"].set(sw.percent / 100.0, f"{fmt_bytes(sw.used)} / {fmt_bytes(sw.total)}")
+        except Exception:
+            mr["swap"].set(0.0, "—")
+        self.tile_mem.set_sub(f"{fmt_bytes(used)} / {fmt_bytes(vm.total)}  ({vm.percent:.0f}%)")
+
+        act = rd = wr = 0.0
+        dio = psutil.disk_io_counters()
+        if dio and self.prev_dio:
+            p = self.prev_dio
+            rd = max(0.0, (dio.read_bytes - p.read_bytes) / dt)
+            wr = max(0.0, (dio.write_bytes - p.write_bytes) / dt)
+            if hasattr(dio, "busy_time") and hasattr(p, "busy_time"):
+                act = max(0.0, min(100.0, (dio.busy_time - p.busy_time) / (dt * 1000.0) * 100.0))
+            else:
+                act = min(100.0, (rd + wr) / (100 * 1024 * 1024) * 100.0)
+        self.prev_dio = dio
+        self.pan_disk.set_bar(act / 100.0)
+        s = self.pan_disk.stats
+        s["utilization"].set(f"{act:.0f}%")
+        s["read"].set(fmt_rate(rd))
+        s["write"].set(fmt_rate(wr))
+        s["total"].set(fmt_bytes(self.disk_total))
+        self.tile_disk.set_sub(f"{os.path.basename(self.disk_dev) or '—'}  ·  {act:.0f}%")
+        if self.tick_n % 3 == 0:
+            self.refresh_disk_rows()
+
+        if self.tick_n % 10 == 0:
+            new_if = self.pick_iface()
+            if new_if != self.iface:
+                self.iface, self.prev_nio = new_if, None
+            self.net_kind = self.iface_kind(self.iface)
+            self.tile_net.icon.set_kind(self.net_kind)
+            self.pan_net.icon.set_kind(self.net_kind)
+            self.pan_net.sub.set_text(self.iface or "")
+        up_r = dn_r = 0.0
+        try:
+            nio = psutil.net_io_counters(pernic=True).get(self.iface)
+        except Exception:
+            nio = None
+        if nio and self.prev_nio:
+            p = self.prev_nio
+            up_r = max(0.0, (nio.bytes_sent - p.bytes_sent) / dt)
+            dn_r = max(0.0, (nio.bytes_recv - p.bytes_recv) / dt)
+        self.prev_nio = nio
+        s = self.pan_net.stats
+        s["sent"].set(fmt_rate(up_r))
+        s["received"].set(fmt_rate(dn_r))
+        ip = "—"
+        try:
+            for a in psutil.net_if_addrs().get(self.iface, []):
+                if a.family == socket.AF_INET:
+                    ip = a.address
+                    break
+        except Exception:
+            pass
+        s["address"].set(ip)
+        self.tile_net.set_sub(f"{self.iface or '—'}  ·  ↑ {fmt_rate(up_r)}  ↓ {fmt_rate(dn_r)}")
+        if self.tick_n % 2 == 0:
+            self.refresh_adapters()
+
+
+    def build_history(self):
+        box = self.page("app_history", "app_history", [])
+        self.hist_lbl = Gtk.Label(xalign=0)
+        self.hist_lbl.get_style_context().add_class("dim")
+        self.reg(self.update_since)
+        box.pack_start(self.hist_lbl, False, False, 0)
+        self.hstore = Gtk.ListStore(str, float, str, GObject.TYPE_INT64, str)
+        self.hview, self.hfilter, self.hsort = self.mk_view(self.hstore, [0])
+        self.hsort.set_sort_column_id(1, Gtk.SortType.DESCENDING)
+        self.col(self.hview, "name", 0, 0.0, 0, None, 300).set_expand(True)
+        self.col(self.hview, "cpu_time", 2, 1.0, 1, None, 140)
+        self.col(self.hview, "memory", 4, 1.0, 3, None, 140)
+        box.pack_start(self.scrolled(self.hview), True, True, 0)
+
+    def update_since(self):
+        try:
+            d = datetime.datetime.fromisoformat(self.hist_since).strftime("%Y-%m-%d")
+        except Exception:
+            d = self.hist_since
+        self.hist_lbl.set_text(f"{self.t('since')} {d}")
+
+    def update_history(self):
+        data = [(n, [n, v["cpu"], fmt_hms(v["cpu"]), int(v["mem"]), fmt_bytes(v["mem"])])
+                for n, v in self.hist_apps.items()]
+        self.sync(self.hstore, self.hit, data, 5, [0])
+
+    def save_hist(self):
+        save_json(HIST_FILE, {"since": self.hist_since, "apps": self.hist_apps})
+
+
+    def build_startup(self):
+        box = self.page("startup", "startup", [("enable", lambda: self.toggle_startup(True)),
+                                               ("disable", lambda: self.toggle_startup(False))])
+        self.sustore = Gtk.ListStore(str, str, str, str, bool)
+        self.suview, self.sufilter, self.susort = self.mk_view(self.sustore, [0, 2])
+        self.susort.set_sort_column_id(0, Gtk.SortType.ASCENDING)
+        self.col(self.suview, "name", 0, 0.0, 0, None, 260)
+        self.col(self.suview, "status", 1, 0.0, 1, None, 120)
+        self.col(self.suview, "command", 2, 0.0, 2, None, 300).set_expand(True)
+        box.pack_start(self.scrolled(self.suview), True, True, 0)
+
+    def autostart_dirs(self):
+        return GLib.get_user_config_dir() + "/autostart", "/etc/xdg/autostart"
+
+    def refresh_startup(self):
+        udir, sdir = self.autostart_dirs()
+        entries = {}
+        for d in (sdir, udir):
+            try:
+                for f in os.listdir(d):
+                    if f.endswith(".desktop"):
+                        entries[f] = os.path.join(d, f)
+            except OSError:
+                pass
+        self.sustore.clear()
+        for f, path in entries.items():
+            kv = parse_desktop(path)
+            if kv.get("Type", "Application") != "Application":
+                continue
+            name = kv.get("Name") or f[:-8]
+            try:
+                ai = Gio.DesktopAppInfo.new_from_filename(path)
+                if ai:
+                    name = ai.get_display_name() or name
+            except Exception:
+                pass
+            enabled = (kv.get("Hidden", "false").lower() != "true" and
+                       kv.get("X-GNOME-Autostart-enabled", "true").lower() != "false")
+            if not self.matches(name, kv.get("Exec", "")):
+                continue
+            self.sustore.append([name, self.t("enabled" if enabled else "disabled"),
+                                 kv.get("Exec", ""), f, enabled])
+
+    def toggle_startup(self, enable):
+        fname = self.selected(self.suview, 3)
+        if not fname:
+            return
+        udir, sdir = self.autostart_dirs()
+        upath, spath = os.path.join(udir, fname), os.path.join(sdir, fname)
+        src = upath if os.path.exists(upath) else spath
+        try:
+            with open(src, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            text = set_desktop_keys(text, {"Hidden": "false" if enable else "true",
+                                           "X-GNOME-Autostart-enabled": "true" if enable else "false"})
+            os.makedirs(udir, exist_ok=True)
+            with open(upath, "w", encoding="utf-8") as f:
+                f.write(text)
+        except Exception as e:
+            self.error(str(e))
+        self.refresh_startup()
+
+
+    def build_users(self):
+        box = self.page("users", "users", [])
+        self.ustore = Gtk.ListStore(str, str, int, float, str, GObject.TYPE_INT64, str)
+        self.uview, self.ufilter, self.usort = self.mk_view(self.ustore, [0])
+        self.usort.set_sort_column_id(0, Gtk.SortType.ASCENDING)
+        self.col(self.uview, "user", 0, 0.0, 0, None, 240).set_expand(True)
+        self.col(self.uview, "status", 1, 0.0, 1, None, 130)
+        self.col(self.uview, "processes", 2, 1.0, 2, None, 110)
+        self.col(self.uview, "cpu", 4, 1.0, 3, None, 90)
+        self.col(self.uview, "memory", 6, 1.0, 5, None, 110)
+        box.pack_start(self.scrolled(self.uview), True, True, 0)
+
+    def update_users(self):
+        agg = {}
+        for r in self.rows:
+            a = agg.setdefault(r["user"] or "?", [0, 0.0, 0])
+            a[0] += 1
+            a[1] += r["cpu"]
+            a[2] += r["mem"]
+        try:
+            sessions = {u.name for u in psutil.users()}
+        except Exception:
+            sessions = set()
+        data = [(u, [u, self.t("running") if u in sessions else "", a[0], a[1], fmt_cpu(a[1]),
+                     int(a[2]), fmt_bytes(a[2])]) for u, a in agg.items()]
+        self.sync(self.ustore, self.uit, data, 7, [0])
+
+
+    def build_details(self):
+        box = self.page("details", "details", [("end_task", self.end_task_det),
+                                               ("end_tree", lambda: self.end_task_det(True))])
+        self.dstore = Gtk.ListStore(str, int, str, str, float, str, GObject.TYPE_INT64, str, int, str)
+        self.dview, self.dfilter, self.dsort = self.mk_view(self.dstore, [0, 1, 3, 9])
+        self.dsort.set_sort_column_id(0, Gtk.SortType.ASCENDING)
+        self.col(self.dview, "name", 0, 0.0, 0, None, 200)
+        self.pid_col(self.dview, 1)
+        self.col(self.dview, "status", 2, 0.0, 2, None, 110)
+        self.col(self.dview, "user", 3, 0.0, 3, None, 110)
+        self.col(self.dview, "cpu", 5, 1.0, 4, None, 80)
+        self.col(self.dview, "memory", 7, 1.0, 6, None, 110)
+        self.col(self.dview, "threads", 8, 1.0, 8, None, 80)
+        self.col(self.dview, "command", 9, 0.0, 9, None, 300).set_expand(True)
+        self.dview.connect("button-press-event", lambda v, e: self.popup(
+            v, e, [("end_task", self.end_task_det), ("end_tree", lambda: self.end_task_det(True))]))
+        box.pack_start(self.scrolled(self.dview), True, True, 0)
+
+    def update_details(self):
+        data = []
+        for r in self.rows:
+            data.append((r["pid"], [r["name"], r["pid"], self.status_text(r["status"], False), r["user"] or "",
+                                    r["cpu"], fmt_cpu(r["cpu"]), int(r["mem"]), fmt_bytes(r["mem"]),
+                                    r["threads"], " ".join(r["cmd"]) or r["name"]]))
+        self.sync(self.dstore, self.dit, data, 10, [0, 1, 3, 9])
+
+    def end_task_det(self, tree=False):
+        pid = self.selected(self.dview, 1)
+        if pid:
+            self.kill_pids([pid], tree)
+
+
+    def build_services(self):
+        box = self.page("services", "services", [("start", lambda: self.svc_action("start")),
+                                                 ("stop", lambda: self.svc_action("stop")),
+                                                 ("restart", lambda: self.svc_action("restart"))])
+        self.svstore = Gtk.ListStore(str, int, str, str, str)
+        self.svview, self.svfilter, self.svsort = self.mk_view(self.svstore, [0, 2])
+        self.svsort.set_sort_column_id(0, Gtk.SortType.ASCENDING)
+        self.col(self.svview, "name", 0, 0.0, 0, None, 260)
+        self.pid_col(self.svview, 1, blank_zero=True)
+        self.col(self.svview, "description", 2, 0.0, 2, None, 300).set_expand(True)
+        self.col(self.svview, "status", 3, 0.0, 3, None, 110)
+        self.svview.connect("button-press-event", lambda v, e: self.popup(
+            v, e, [("start", lambda: self.svc_action("start")), ("stop", lambda: self.svc_action("stop")),
+                   ("restart", lambda: self.svc_action("restart"))]))
+        box.pack_start(self.scrolled(self.svview), True, True, 0)
+        GLib.timeout_add_seconds(5, self.svc_timer)
+
+    def svc_timer(self):
+        if self.stack.get_visible_child_name() == "services":
+            self.refresh_services()
+        return True
+
+    def refresh_services(self):
+        if self.svc_busy:
+            return
+        self.svc_busy = True
+        threading.Thread(target=self._svc_worker, daemon=True).start()
+
+    def _svc_worker(self):
+        data = []
+        try:
+            base = ["systemctl", "--no-pager"]
+            out = subprocess.run(base + ["list-units", "--type=service", "--all", "--plain", "--no-legend"],
+                                 capture_output=True, text=True, timeout=10).stdout
+            units = []
+            for line in out.splitlines():
+                parts = line.lstrip("●○×* ").split(None, 4)
+                if len(parts) < 4 or parts[1] != "loaded":
+                    continue
+                units.append((parts[0], parts[3], parts[4] if len(parts) > 4 else ""))
+            pids, cur = {}, None
+            if units:
+                out = subprocess.run(base + ["show", "-p", "Id", "-p", "MainPID"] + [u[0] for u in units],
+                                     capture_output=True, text=True, timeout=15).stdout
+                for ln in out.splitlines():
+                    if ln.startswith("Id="):
+                        cur = ln[3:]
+                    elif ln.startswith("MainPID=") and cur:
+                        try:
+                            pids[cur] = int(ln[8:] or 0)
+                        except ValueError:
+                            pids[cur] = 0
+            data = [(u, pids.get(u, 0), d, sub == "running") for u, sub, d in units]
+        except Exception:
+            data = []
+        GLib.idle_add(self._svc_done, data)
+
+    def _svc_done(self, data):
+        self.svc_busy = False
+        self.svc_cache = data
+        self.apply_services(data)
+        return False
+
+    def apply_services(self, data):
+        rows = []
+        for unit, pid, desc, running in data:
+            rows.append((unit, [unit[:-8] if unit.endswith(".service") else unit, pid, desc,
+                                self.t("running" if running else "stopped"), unit]))
+        self.sync(self.svstore, self.sit, rows, 5, [0, 2])
+
+    def svc_action(self, verb):
+        unit = self.selected(self.svview, 4)
+        if unit:
+            threading.Thread(target=self._svc_exec, args=(verb, unit), daemon=True).start()
+
+    def _svc_exec(self, verb, unit):
+        if os.geteuid() == 0:
+            cmd = ["systemctl", verb, unit]
+        elif subprocess.run(["which", "pkexec"], capture_output=True).returncode == 0:
+            cmd = ["pkexec", "systemctl", verb, unit]
+        else:
+            cmd = ["sudo", "-n", "systemctl", verb, unit]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if r.returncode not in (0, 126):
+                GLib.idle_add(self.error, f"{self.t('need_root')}\n\n{r.stderr.strip()}")
+        except Exception as e:
+            GLib.idle_add(self.error, str(e))
+        GLib.idle_add(self.refresh_services)
+
+
+    def sync(self, store, index, items, ncols, mcols=None):
+        seen = set()
+        cols = list(range(ncols))
+        for key, vals in items:
+            if mcols and not self.matches(*[vals[c] for c in mcols]):
+                continue
+            seen.add(key)
+            it = index.get(key)
+            if it is None:
+                index[key] = store.append(vals)
+            else:
+                store.set(it, cols, vals)
+        for key in [k for k in index if k not in seen]:
+            store.remove(index.pop(key))
+
+    def error(self, msg):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
+                              buttons=Gtk.ButtonsType.OK, text=msg)
+        d.run()
+        d.destroy()
+        return False
+
+    def run_task(self):
+        d = Gtk.Dialog(title=self.t("run_task"), transient_for=self, modal=True)
+        d.add_button("✕", Gtk.ResponseType.CANCEL)
+        d.add_button("OK", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        entry = Gtk.Entry()
+        entry.set_width_chars(46)
+        entry.set_activates_default(True)
+        entry.set_margin_start(14)
+        entry.set_margin_end(14)
+        entry.set_margin_top(14)
+        entry.set_margin_bottom(8)
+        d.get_content_area().add(entry)
+        d.show_all()
+        if d.run() == Gtk.ResponseType.OK and entry.get_text().strip():
+            try:
+                subprocess.Popen(shlex.split(entry.get_text().strip()), start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception as e:
+                d.destroy()
+                self.error(str(e))
+                return
+        d.destroy()
+
+
+    def on_nav(self, lb, row):
+        if not row:
+            return
+        self.stack.set_visible_child_name(row.page)
+        if row.page == "startup":
+            self.refresh_startup()
+        elif row.page == "services":
+            self.refresh_services()
+        self.render_page(row.page)
+
+    def on_search(self, entry):
+        self.query = entry.get_text().strip().lower()
+        page = self.stack.get_visible_child_name()
+        if page == "performance" and self.query:
+            self.close_device()
+        self.tile_flow.invalidate_filter()
+        try:
+            if page == "startup":
+                self.refresh_startup()
+            elif page == "services":
+                self.apply_services(self.svc_cache)
+            else:
+                self.render_page(page)
+            if page == "processes":
+                self.pview.expand_all()
+        except Exception:
+            traceback.print_exc()
+
+    def on_key(self, w, ev):
+        focus = self.get_focus()
+        typing = isinstance(focus, Gtk.Editable)
+        ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
+        if ctrl and ev.keyval in (Gdk.KEY_f, Gdk.KEY_F):
+            self.search.grab_focus()
+            return True
+        if typing:
+            return False
+        if ev.keyval == Gdk.KEY_Escape:
+            if self.stack.get_visible_child_name() == "performance":
+                self.close_device()
+                return True
+            return False
+        if ev.keyval == Gdk.KEY_Delete:
+            page = self.stack.get_visible_child_name()
+            if page == "processes":
+                self.end_task_proc()
+                return True
+            if page == "details":
+                self.end_task_det()
+                return True
+        return False
+
+    def on_close(self, *a):
+        self.save_hist()
+        return False
+
+
+    def collect(self, dt):
+        rows, nproc, nthr = [], 0, 0
+        new_io, new_ct = {}, {}
+        cpu_delta, mem_sum = {}, {}
+        for p in psutil.process_iter(PROC_ATTRS):
+            i = p.info
+            pid = i["pid"]
+            nproc += 1
+            thr = i.get("num_threads") or 0
+            nthr += thr
+            mi = i.get("memory_info")
+            mem = mi.rss if mi else 0
+            cmd = i.get("cmdline") or []
+            if not cmd and mem == 0:
+                continue
+            cpu = (i.get("cpu_percent") or 0.0) / self.ncpu
+            disk = 0.0
+            io = i.get("io_counters")
+            if io:
+                tot = io.read_bytes + io.write_bytes
+                prev = self.prev_io.get(pid)
+                if prev is not None:
+                    disk = max(0.0, (tot - prev) / dt)
+                new_io[pid] = tot
+            user = i.get("username") or ""
+            name = i.get("name") or ""
+            app = icon = None
+            if user == self.me:
+                ent = self.catalog.lookup(name, cmd)
+                if ent:
+                    app, icon = ent
+            ct = i.get("cpu_times")
+            if ct:
+                tot_t = ct.user + ct.system
+                new_ct[pid] = tot_t
+                if app and pid in self.prev_ct:
+                    cpu_delta[app] = cpu_delta.get(app, 0.0) + max(0.0, tot_t - self.prev_ct[pid])
+            if app:
+                mem_sum[app] = mem_sum.get(app, 0) + mem
+            rows.append({"pid": pid, "name": name, "user": user, "cpu": cpu, "mem": mem, "disk": disk,
+                         "threads": thr, "status": i.get("status") or "", "cmd": cmd, "app": app, "icon": icon})
+        self.prev_io, self.prev_ct, self.rows = new_io, new_ct, rows
+        for app, d in cpu_delta.items():
+            self.hist_apps.setdefault(app, {"cpu": 0.0, "mem": 0})["cpu"] += d
+        for app, m in mem_sum.items():
+            e = self.hist_apps.setdefault(app, {"cpu": 0.0, "mem": 0})
+            e["mem"] = max(e["mem"], m)
+        return nproc, nthr
+
+    def render_page(self, name):
+        if name == "processes":
+            self.update_processes()
+        elif name == "app_history":
+            self.update_history()
+        elif name == "users":
+            self.update_users()
+        elif name == "details":
+            self.update_details()
+
+    def tick(self):
+        now = time.monotonic()
+        dt = max(0.25, now - self.last_t)
+        self.last_t = now
+        nproc = nthr = 0
+
+        try:
+            nproc, nthr = self.collect(dt)
+        except Exception:
+            traceback.print_exc()
+        try:
+            self.update_perf(dt, nproc, nthr)
+        except Exception:
+            traceback.print_exc()
+        try:
+            self.render_page(self.stack.get_visible_child_name())
+        except Exception:
+            traceback.print_exc()
+        self.tick_n += 1
+        if self.tick_n % 60 == 0:
+            self.save_hist()
+        return True
+
+
+def setup_icons():
+    """Make the app icon available when running from the source tree (installed copies use hicolor)."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    local = os.path.join(here, "icons")
+
+    theme = Gtk.IconTheme.get_default()
+    if not theme.has_icon("cpu") and os.path.isdir("/usr/share/icons/breeze"):
+        try:
+            Gtk.Settings.get_default().set_property("gtk-icon-theme-name", "breeze")
+        except Exception:
+            pass
+        theme = Gtk.IconTheme.get_default()
+    if os.path.isdir(local):
+        theme.append_search_path(local)
+    Gtk.Window.set_default_icon_name(ICON_NAME)
+
+
+class Application(Gtk.Application):
+    def __init__(self):
+        GLib.set_prgname("orizon-sysmon")
+        Gdk.set_program_class("orizon-sysmon")
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        self.win = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        setup_icons()
+
+    def do_activate(self):
+        if not self.win:
+            self.win = MainWindow(self)
+        self.win.present()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    sys.exit(Application().run([sys.argv[0]]))

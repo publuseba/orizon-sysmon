@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Version=1.0
-X-Orizon-Version=1.0
+Version=1.1
+X-Orizon-Version=1.1
 Name=Task Manager
-Comment=Orizon System Monitor (osys v1.0) - processes, performance, startup, services
+Comment=Orizon System Monitor (osys v1.1) - processes, performance, startup, services
 Name[ru]=Диспетчер задач
 Name[uk]=Диспетчер завдань
 Name[bg]=Диспечер на задачите

@@ -225,6 +225,69 @@ _X = {
 }
 
 
+NKEYS = (
+    "settings appearance theme theme_system theme_light theme_dark accent "
+    "acc_blue acc_purple acc_green acc_orange acc_red acc_teal "
+    "version website about updates check_updates update_now checking up_to_date update_available "
+    "updating update_done update_failed restart_app "
+    "system_info operating_system kernel hostname architecture boot_time desktop session "
+    "hardware software cpu_model ram gpu board bios storage python gtk app unknown"
+).split()
+_N = {
+    "en": ["Settings", "Appearance", "Theme", "System", "Light", "Dark", "Accent color",
+           "Blue", "Purple", "Green", "Orange", "Red", "Teal",
+           "Version", "Website", "About", "Updates", "Check for updates", "Update now", "Checking…", "You have the latest version",
+           "New version available", "Updating…", "Updated. Restart the app to apply.", "Update failed", "Restart",
+           "System", "Operating system", "Kernel", "Host name", "Architecture", "Boot time", "Desktop", "Session",
+           "Hardware", "Software", "Processor", "Installed memory", "Graphics", "Motherboard", "BIOS / UEFI", "Storage",
+           "Python", "GTK", "Application", "Unknown"],
+    "ru": ["Настройки", "Оформление", "Тема", "Системная", "Светлая", "Тёмная", "Цвет акцента",
+           "Синий", "Фиолетовый", "Зелёный", "Оранжевый", "Красный", "Бирюзовый",
+           "Версия", "Сайт", "О программе", "Обновления", "Проверить обновления", "Обновить", "Проверка…", "Установлена последняя версия",
+           "Доступна новая версия", "Обновление…", "Обновлено. Перезапустите приложение.", "Не удалось обновить", "Перезапустить",
+           "Система", "Операционная система", "Ядро", "Имя компьютера", "Архитектура", "Время загрузки", "Окружение рабочего стола", "Сеанс",
+           "Оборудование", "Программное обеспечение", "Процессор", "Установленная память", "Видеокарта", "Материнская плата", "BIOS / UEFI", "Накопители",
+           "Python", "GTK", "Приложение", "Неизвестно"],
+    "uk": ["Налаштування", "Оформлення", "Тема", "Системна", "Світла", "Темна", "Колір акценту",
+           "Синій", "Фіолетовий", "Зелений", "Помаранчевий", "Червоний", "Бірюзовий",
+           "Версія", "Сайт", "Про програму", "Оновлення", "Перевірити оновлення", "Оновити", "Перевірка…", "Встановлено останню версію",
+           "Доступна нова версія", "Оновлення…", "Оновлено. Перезапустіть програму.", "Не вдалося оновити", "Перезапустити",
+           "Система", "Операційна система", "Ядро", "Ім’я комп’ютера", "Архітектура", "Час завантаження", "Робоче середовище", "Сеанс",
+           "Обладнання", "Програмне забезпечення", "Процесор", "Встановлена пам’ять", "Відеокарта", "Материнська плата", "BIOS / UEFI", "Накопичувачі",
+           "Python", "GTK", "Програма", "Невідомо"],
+    "de": ["Einstellungen", "Darstellung", "Design", "System", "Hell", "Dunkel", "Akzentfarbe",
+           "Blau", "Violett", "Grün", "Orange", "Rot", "Türkis",
+           "Version", "Website", "Info", "Updates", "Nach Updates suchen", "Jetzt aktualisieren", "Wird geprüft…", "Neueste Version installiert",
+           "Neue Version verfügbar", "Wird aktualisiert…", "Aktualisiert. App neu starten.", "Update fehlgeschlagen", "Neu starten",
+           "System", "Betriebssystem", "Kernel", "Hostname", "Architektur", "Startzeit", "Desktop", "Sitzung",
+           "Hardware", "Software", "Prozessor", "Installierter Speicher", "Grafik", "Hauptplatine", "BIOS / UEFI", "Speicher",
+           "Python", "GTK", "Anwendung", "Unbekannt"],
+    "fr": ["Paramètres", "Apparence", "Thème", "Système", "Clair", "Sombre", "Couleur d’accent",
+           "Bleu", "Violet", "Vert", "Orange", "Rouge", "Turquoise",
+           "Version", "Site web", "À propos", "Mises à jour", "Rechercher des mises à jour", "Mettre à jour", "Recherche…", "Dernière version installée",
+           "Nouvelle version disponible", "Mise à jour…", "Mis à jour. Redémarrez l’application.", "Échec de la mise à jour", "Redémarrer",
+           "Système", "Système d’exploitation", "Noyau", "Nom d’hôte", "Architecture", "Heure de démarrage", "Bureau", "Session",
+           "Matériel", "Logiciel", "Processeur", "Mémoire installée", "Graphiques", "Carte mère", "BIOS / UEFI", "Stockage",
+           "Python", "GTK", "Application", "Inconnu"],
+    "es": ["Configuración", "Apariencia", "Tema", "Sistema", "Claro", "Oscuro", "Color de énfasis",
+           "Azul", "Morado", "Verde", "Naranja", "Rojo", "Turquesa",
+           "Versión", "Sitio web", "Acerca de", "Actualizaciones", "Buscar actualizaciones", "Actualizar ahora", "Comprobando…", "Tiene la última versión",
+           "Nueva versión disponible", "Actualizando…", "Actualizado. Reinicie la aplicación.", "Error al actualizar", "Reiniciar",
+           "Sistema", "Sistema operativo", "Kernel", "Nombre del equipo", "Arquitectura", "Hora de arranque", "Escritorio", "Sesión",
+           "Hardware", "Software", "Procesador", "Memoria instalada", "Gráficos", "Placa base", "BIOS / UEFI", "Almacenamiento",
+           "Python", "GTK", "Aplicación", "Desconocido"],
+}
+assert all(len(v) == len(NKEYS) for v in _N.values())
+
+
+_SYS = {
+    "en": "System", "ru": "Система", "uk": "Система", "bg": "Система", "sr": "Систем", "sr-lat": "Sistem",
+    "de": "System", "fr": "Système", "es": "Sistema", "it": "Sistema", "pt": "Sistema", "pt-BR": "Sistema",
+    "nl": "Systeem", "pl": "System", "cs": "Systém", "sv": "System", "da": "System", "fi": "Järjestelmä",
+    "hu": "Rendszer", "tr": "Sistem", "ca": "Sistema", "ja": "システム", "ko": "시스템", "zh-CN": "系统", "zh-TW": "系統",
+}
+
+
 CODES = {"sr-lat": "sr-Latn"}
 
 
@@ -237,16 +300,18 @@ TR = {}
 _en = dict(zip(KEYS, _D["en"][1]))
 _en["back"] = _BACK["en"]
 _en.update(zip(XKEYS, _X["en"]))
+_en.update(zip(NKEYS, _N["en"]))
 for _code, (_name, _vals) in _D.items():
     d = dict(_en)
     d.update(zip(KEYS, _vals))
     d.update(zip(XKEYS, _X.get(_code, _X["en"])))
+    d.update(zip(NKEYS, _N.get(_code, _N["en"])))
     d["back"] = _BACK.get(_code, _BACK["en"])
+    d["system"] = d["system_info"] = _SYS.get(_code, _SYS["en"])
     TR[_code] = d
 
 
 def detect():
-    """Pick the UI language from the environment (LANG, LC_ALL, ...)."""
     v = "en"
     for var in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
         if os.environ.get(var):

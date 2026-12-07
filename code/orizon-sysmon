@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-
-"""
-Orizon System Monitor  (osys v1.0)
-A Windows 11 style Task Manager for Orizon OS (Debian 12 base).
-
-Pages: Processes | Performance | App history | Startup apps | Users | Details | Services
-Requires: python3, python3-gi, gir1.2-gtk-3.0, python3-psutil, policykit-1 (for services),
-          breeze-icon-theme (KDE icons), fonts-noto-color-emoji (flags)
-"""
 import os
 import sys
 import json
@@ -21,11 +12,16 @@ import threading
 import subprocess
 import signal
 import traceback
+import re
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 APP_NAME = "Orizon System Monitor"
-APP_VERSION = "v1.0"
+APP_VERSION = "v1.1"
+WEBSITE = "https://freesof.ru"
+WEBSITE_LABEL = "freesof.ru"
+GITHUB_REPO = "publuseba/orizon-sysmon"
 VERSION_LABEL = "osys " + APP_VERSION
 APP_ID = "org.freesof.OrizonSysmon"
 ICON_NAME = "orizon-sysmon"
@@ -48,23 +44,54 @@ CFG_FILE = os.path.join(CFG_DIR, "config.json")
 HIST_FILE = os.path.join(CFG_DIR, "history.json")
 
 CSS = b"""
+decoration { border-radius: 8px 8px 0 0; }
+headerbar { border-radius: 8px 8px 0 0; box-shadow: none; border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
+            min-height: 46px; }
+button { border-radius: 6px; padding: 5px 12px; }
+button.titlebutton { border-radius: 50%; padding: 4px; }
+entry, spinbutton { border-radius: 6px; }
+searchentry { border-radius: 6px; padding-left: 10px; padding-right: 10px; min-height: 30px;
+              background-color: alpha(@theme_fg_color, 0.06); border: 1px solid alpha(@theme_fg_color, 0.08); }
+searchentry:focus { border-bottom: 2px solid @theme_selected_bg_color; }
+popover, popover.background { border-radius: 12px; }
+menu, .menu, .popup { border-radius: 8px; padding: 4px; }
+menuitem { border-radius: 4px; }
+scrollbar slider { border-radius: 8px; }
+.sidebar-pane { background-color: alpha(@theme_fg_color, 0.035); }
 .nav { background: transparent; }
-.nav row { padding: 9px 10px; margin: 2px 8px; border-radius: 6px; }
-.nav row:selected { background: alpha(@theme_selected_bg_color, 0.22); color: @theme_fg_color; }
-.page-title { font-size: 17pt; font-weight: 600; }
-.stat-value { font-size: 17pt; }
+.nav row { padding: 11px 14px; margin: 3px 8px; border-radius: 8px; font-size: 11pt; }
+.nav row:hover { background-color: alpha(@theme_fg_color, 0.06); }
+.nav row:selected { background-color: alpha(@theme_fg_color, 0.09); color: @theme_fg_color;
+                    background-image: linear-gradient(@theme_selected_bg_color, @theme_selected_bg_color);
+                    background-size: 3px 20px; background-repeat: no-repeat; background-position: 1px 50%; }
+button.nav-settings { background-image: none; background-color: transparent; border-color: transparent; box-shadow: none;
+                      padding: 11px 14px; margin: 3px 8px 10px 8px; border-radius: 8px; font-size: 11pt; }
+button.nav-settings:hover, button.nav-settings:checked { background-color: alpha(@theme_fg_color, 0.08); }
+.page-title { font-size: 16pt; font-weight: 600; }
+.stat-value { font-size: 16pt; }
 .dim { opacity: 0.6; }
 .small { font-size: 8pt; }
-.perf-tile { padding: 16px 10px 14px 10px; border-radius: 10px; background-image: none; box-shadow: none;
-             border: 1px solid alpha(@theme_fg_color, 0.14); background-color: alpha(@theme_fg_color, 0.04); }
-.perf-tile:hover { background-color: alpha(@theme_selected_bg_color, 0.14);
-                   border-color: alpha(@theme_selected_bg_color, 0.55); }
+.perf-tile { padding: 14px 10px 12px 10px; border-radius: 8px; background-image: none; box-shadow: none;
+             border: 1px solid alpha(@theme_fg_color, 0.10); background-color: alpha(@theme_fg_color, 0.04); }
+.perf-tile:hover { background-color: alpha(@theme_fg_color, 0.08); }
 .tile-name { font-size: 12pt; font-weight: 600; }
-.lang-row { padding: 5px 8px; }
-.hero-value { font-size: 34pt; font-weight: 300; }
+.lang-row { padding: 6px 8px; }
+.lang-list row { border-radius: 6px; margin: 1px 4px; }
+.hero-value { font-size: 32pt; font-weight: 300; }
 .section-title { font-size: 12pt; font-weight: 600; }
-progressbar trough, progressbar progress { min-height: 8px; border-radius: 4px; }
-progressbar.big trough, progressbar.big progress { min-height: 14px; border-radius: 7px; }
+.table-card { border-radius: 8px; padding: 2px; border: 1px solid alpha(@theme_fg_color, 0.10);
+              background-color: alpha(@theme_fg_color, 0.025); }
+.table-card scrolledwindow { border-radius: 6px; }
+treeview header button { border-radius: 0; padding: 6px 10px; }
+.card { border-radius: 8px; padding: 12px 16px; border: 1px solid alpha(@theme_fg_color, 0.10);
+        background-color: alpha(@theme_fg_color, 0.04); }
+.card-title { font-size: 11pt; font-weight: 600; }
+.sys-value { font-weight: 500; }
+.seg { padding: 6px 12px; }
+.seg:checked { background-image: none; background-color: alpha(@theme_fg_color, 0.14); }
+button.lang-pick { padding: 8px 10px; }
+progressbar trough, progressbar progress { min-height: 6px; border-radius: 3px; }
+progressbar.big trough, progressbar.big progress { min-height: 10px; border-radius: 5px; }
 """
 
 
@@ -83,7 +110,8 @@ PAGES = [
     ("startup", "system-run-symbolic"),
     ("users", "system-users-symbolic"),
     ("details", "view-list-bullet-symbolic"),
-    ("services", "preferences-system-symbolic"),
+    ("services", "applications-system-symbolic"),
+    ("system", "computer-symbolic"),
 ]
 
 PROC_ATTRS = ["pid", "name", "username", "cpu_percent", "memory_info", "num_threads",
@@ -108,6 +136,126 @@ CSS += "".join(
     f"progressbar.{n} trough {{ background-color: alpha({_hex(c)}, 0.16); border-color: transparent; }}\n"
     for n, c in (("bar-cpu", COL_CPU), ("bar-mem", COL_MEM), ("bar-disk", COL_DISK), ("bar-net", COL_NET))
 ).encode()
+
+
+THEME_DIRS = ("/usr/share/themes", os.path.expanduser("~/.themes"), os.path.expanduser("~/.local/share/themes"))
+
+
+def theme_exists(name):
+    return any(os.path.isdir(os.path.join(d, name)) for d in THEME_DIRS)
+
+
+def ver_key(text):
+    return tuple(int(x) for x in re.findall(r"\d+", text or ""))
+
+
+def http_get(url, timeout=10):
+    req = urllib.request.Request(url, headers={"User-Agent": "orizon-sysmon/" + APP_VERSION})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(400000).decode("utf-8", "replace")
+
+
+def latest_ref():
+    api = f"https://api.github.com/repos/{GITHUB_REPO}"
+    try:
+        tag = json.loads(http_get(api + "/releases/latest")).get("tag_name")
+        if tag:
+            return tag
+    except Exception:
+        pass
+    try:
+        tags = [t["name"] for t in json.loads(http_get(api + "/tags?per_page=100"))]
+        if tags:
+            return max(tags, key=ver_key)
+    except Exception:
+        pass
+    return "main"
+
+
+def remote_version(ref):
+    text = http_get(f"https://raw.githubusercontent.com/{GITHUB_REPO}/{ref}/code/orizon-sysmon")
+    m = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', text, re.M)
+    return m.group(1) if m else None
+
+
+def update_script():
+    here = os.path.dirname(os.path.realpath(__file__))
+    for path in ("/usr/lib/orizon-sysmon/update.sh", os.path.join(here, "update.sh")):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def os_release():
+    kv = {}
+    for line in read_text("/etc/os-release").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            kv[k] = v.strip().strip('"')
+    return kv
+
+
+def gather_sysinfo():
+    info = {}
+    osr = os_release()
+    info["name"] = osr.get("PRETTY_NAME") or osr.get("NAME") or platform.system()
+    info["kernel"] = platform.release()
+    info["architecture"] = platform.machine()
+    info["hostname"] = socket.gethostname()
+    info["desktop"] = os.environ.get("XDG_CURRENT_DESKTOP", "") or os.environ.get("DESKTOP_SESSION", "")
+    info["session"] = os.environ.get("XDG_SESSION_TYPE", "")
+    try:
+        info["boot_time"] = datetime.datetime.fromtimestamp(psutil.boot_time()).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        info["boot_time"] = ""
+    info["cpu_model"] = cpu_model()
+    gpus = []
+    try:
+        out = subprocess.run(["lspci"], capture_output=True, text=True, timeout=4).stdout
+        for line in out.splitlines():
+            if re.search(r"VGA compatible|3D controller|Display controller", line):
+                gpus.append(line.split(": ", 1)[-1].strip())
+    except Exception:
+        pass
+    info["gpu"] = "\n".join(gpus)
+    dmi = "/sys/class/dmi/id/"
+    board = " ".join(x for x in (read_text(dmi + "board_vendor"), read_text(dmi + "board_name")) if x)
+    product = " ".join(x for x in (read_text(dmi + "sys_vendor"), read_text(dmi + "product_name")) if x)
+    info["board"] = board or product
+    if board and product and product != board:
+        info["board"] = f"{board}  ({product})"
+    bios = " ".join(x for x in (read_text(dmi + "bios_vendor"), read_text(dmi + "bios_version")) if x)
+    bdate = read_text(dmi + "bios_date")
+    info["bios"] = bios + (f"  ({bdate})" if bdate and bios else "")
+    drives = []
+    try:
+        for n in sorted(os.listdir("/sys/block")):
+            if n.startswith(("loop", "ram", "zram", "dm-", "sr", "fd", "md", "nbd")):
+                continue
+            try:
+                size = int(read_text(f"/sys/block/{n}/size") or 0) * 512
+            except ValueError:
+                size = 0
+            if not size:
+                continue
+            model = read_text(f"/sys/block/{n}/device/model")
+            rot = read_text(f"/sys/block/{n}/queue/rotational")
+            kind = "HDD" if rot == "1" else ("SSD" if rot == "0" else "")
+            drives.append((n, " · ".join(x for x in (model, kind, fmt_bytes(size)) if x)))
+    except Exception:
+        pass
+    info["drives"] = drives
+    info["python"] = platform.python_version()
+    info["gtk"] = "%d.%d.%d" % (Gtk.get_major_version(), Gtk.get_minor_version(), Gtk.get_micro_version())
+    return info
 
 
 def load_json(path, default):
@@ -161,7 +309,6 @@ def fmt_uptime(sec):
 
 
 def heat(pct):
-    """Windows-style yellow/orange cell tint that grows with load."""
     a = max(0.0, min(1.0, pct / 100.0))
     alpha = 0.0 if pct < 0.05 else 0.12 + 0.55 * (a ** 0.6)
     return Gdk.RGBA(1.0, 0.72, 0.0, alpha)
@@ -197,7 +344,6 @@ def parse_desktop(path):
 
 
 def set_desktop_keys(text, keys):
-    """Set keys inside the [Desktop Entry] section, keeping everything else intact."""
     lines = text.splitlines()
     out, in_entry, done, header_idx = [], False, set(), None
     for line in lines:
@@ -228,7 +374,6 @@ def set_desktop_keys(text, keys):
 
 
 class AppCatalog:
-    """Maps executable names to (display name, icon) using installed .desktop files."""
 
     def __init__(self):
         self.map = {}
@@ -264,7 +409,6 @@ class AppCatalog:
 
 
 def emoji_font_ok():
-    """True when the Noto Color Emoji font is installed (flags are drawn from it)."""
     try:
         fams = PangoCairo.font_map_get_default().list_families()
         return any(f.get_name() == "Noto Color Emoji" for f in fams)
@@ -276,7 +420,6 @@ EMOJI_OK = None
 
 
 class FlagImage(Gtk.Box):
-    """Country flag for a language code: Noto Color Emoji flag, cairo-drawn flag as a fallback."""
 
     def __init__(self, code, w=24, h=16):
         super().__init__()
@@ -326,7 +469,6 @@ DEVICE_ICONS = {
 
 
 class DeviceIcon(Gtk.Image):
-    """Hardware icon (CPU, memory, disk, network) taken from the KDE / Breeze icon theme."""
 
     def __init__(self, kind, color=None, size=56):
         super().__init__()
@@ -360,7 +502,6 @@ class StatBox(Gtk.Box):
 
 
 class BarRow(Gtk.Box):
-    """caption | progress bar | value: one row of the device detail pages."""
 
     def __init__(self, cls, cap_width=0, val_width=0):
         super().__init__(spacing=10)
@@ -385,7 +526,6 @@ class BarRow(Gtk.Box):
 
 
 class PerfTile(Gtk.FlowBoxChild):
-    """Device tile on the Performance page: icon + name + one live line. Click opens the device details."""
 
     def __init__(self, win, dev, kind, color, name_key, words, on_open):
         super().__init__()
@@ -422,8 +562,6 @@ class PerfTile(Gtk.FlowBoxChild):
 
 
 class PerfPanel(Gtk.Box):
-    """Detail view of one device: back button, icon, title, big figure(s), usage bar, statistics
-    and a device specific section (per-core load, memory split, drives, network adapters)."""
 
     def __init__(self, win, name_key, kind, bar_cls, stat_keys, on_back, hero=1, big_bar=True, section_key=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -536,8 +674,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self.iface = self.pick_iface()
         self.net_kind = self.iface_kind(self.iface)
 
+        st = Gtk.Settings.get_default()
+        self.init_theme_sync()
+        self.sysinfo, self.upd_busy, self.upd_remote = {}, False, None
+
         self.build_ui()
+        self.apply_theme()
         self.retranslate()
+        threading.Thread(target=self._sysinfo_worker, daemon=True).start()
         self.connect("delete-event", self.on_close)
         self.connect("key-press-event", self.on_key)
         GLib.timeout_add(1000, self.tick)
@@ -561,6 +705,7 @@ class MainWindow(Gtk.ApplicationWindow):
         GLib.set_application_name(self.t("title"))
         self.search.set_placeholder_text(self.t("search"))
         self.update_lang_button()
+        self.update_settings_state()
         self.refresh_startup()
         self.apply_services(self.svc_cache)
         self.render_page(self.stack.get_visible_child_name())
@@ -575,11 +720,11 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def update_lang_button(self):
         self.lang_flag.set_code(self.lang)
+        self.lang_name.set_text(dict(i18n.NAMES).get(self.lang, self.lang))
         self.lang_code.set_text(i18n.short(self.lang))
-        self.lang_btn.set_tooltip_text(self.t("language"))
+        self.settings_btn.set_tooltip_text(self.t("settings"))
         for row in self.lang_list.get_children():
             row.check.set_text("✓" if row.code == self.lang else "")
-
 
     def build_ui(self):
         prov = Gtk.CssProvider()
@@ -596,42 +741,7 @@ class MainWindow(Gtk.ApplicationWindow):
         hb.set_custom_title(self.search)
 
 
-        self.lang_btn = Gtk.MenuButton()
-        btn_box = Gtk.Box(spacing=7)
-        self.lang_flag = FlagImage(self.lang, 24, 16)
-        self.lang_code = Gtk.Label()
-        btn_box.pack_start(self.lang_flag, False, False, 0)
-        btn_box.pack_start(self.lang_code, False, False, 0)
-        self.lang_btn.add(btn_box)
-        pop = Gtk.Popover()
-        self.lang_list = Gtk.ListBox()
-        self.lang_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        for code, name in i18n.NAMES:
-            row = Gtk.ListBoxRow()
-            row.code = code
-            rb = Gtk.Box(spacing=10)
-            rb.get_style_context().add_class("lang-row")
-            rb.pack_start(FlagImage(code, 24, 16), False, False, 0)
-            rb.pack_start(Gtk.Label(label=name, xalign=0), True, True, 0)
-            cl = Gtk.Label(label=i18n.short(code), xalign=1)
-            cl.get_style_context().add_class("dim")
-            cl.set_width_chars(7)
-            rb.pack_start(cl, False, False, 0)
-            row.check = Gtk.Label(label="")
-            row.check.set_width_chars(2)
-            rb.pack_start(row.check, False, False, 0)
-            row.add(rb)
-            self.lang_list.add(row)
-        self.lang_list.connect("row-activated", lambda lb, r: (self.set_lang(r.code), pop.popdown()))
-        lsw = Gtk.ScrolledWindow()
-        lsw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        lsw.set_min_content_width(300)
-        lsw.set_min_content_height(420)
-        lsw.add(self.lang_list)
-        lsw.show_all()
-        pop.add(lsw)
-        self.lang_btn.set_popover(pop)
-        hb.pack_end(self.lang_btn)
+        self.build_settings(hb)
         self.set_titlebar(hb)
 
         root = Gtk.Box()
@@ -639,7 +749,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
 
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        side.set_size_request(230, -1)
+        side.set_size_request(260, -1)
         self.nav = Gtk.ListBox()
         self.nav.set_selection_mode(Gtk.SelectionMode.BROWSE)
         self.nav.get_style_context().add_class("nav")
@@ -647,19 +757,15 @@ class MainWindow(Gtk.ApplicationWindow):
             row = Gtk.ListBoxRow()
             row.page = key
             box = Gtk.Box(spacing=12)
-            box.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), False, False, 0)
+            box.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR), False, False, 0)
             lbl = Gtk.Label(xalign=0)
             box.pack_start(lbl, True, True, 0)
             row.add(box)
             self.reg(lambda l=lbl, k=key: l.set_text(self.t(k)))
             self.nav.add(row)
         side.pack_start(self.nav, True, True, 6)
-        ver = Gtk.Label(label=VERSION_LABEL, xalign=0)
-        ver.set_margin_start(14)
-        ver.set_margin_bottom(10)
-        ver.get_style_context().add_class("dim")
-        ver.get_style_context().add_class("small")
-        side.pack_end(ver, False, False, 0)
+        side.pack_end(self.settings_btn, False, False, 0)
+        side.get_style_context().add_class("sidebar-pane")
         root.pack_start(side, False, False, 0)
         root.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
 
@@ -676,6 +782,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.build_users()
         self.build_details()
         self.build_services()
+        self.build_system()
 
         self.show_all()
         self.nav.connect("row-selected", self.on_nav)
@@ -700,9 +807,12 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def scrolled(self, child):
         sw = Gtk.ScrolledWindow()
-        sw.set_shadow_type(Gtk.ShadowType.IN)
+        sw.set_shadow_type(Gtk.ShadowType.NONE)
         sw.add(child)
-        return sw
+        frame = Gtk.Box()
+        frame.get_style_context().add_class("table-card")
+        frame.pack_start(sw, True, True, 0)
+        return frame
 
     def col(self, view, key, idx, align=0.0, sort=None, bg=None, width=None):
         r = Gtk.CellRendererText()
@@ -735,7 +845,6 @@ class MainWindow(Gtk.ApplicationWindow):
         return c
 
     def matches(self, *texts):
-        """Search box: True when the query is empty or occurs in any of the texts."""
         q = self.query
         return (not q) or any(q in str(t).lower() for t in texts if t is not None)
 
@@ -963,7 +1072,6 @@ class MainWindow(Gtk.ApplicationWindow):
 
 
     def build_cpu_cores(self):
-        """One load bar per logical processor, filled column by column."""
         grid = Gtk.Grid(column_spacing=36, row_spacing=6)
         grid.set_column_homogeneous(True)
         cols = 1 if self.ncpu <= 4 else (2 if self.ncpu <= 16 else 3)
@@ -989,7 +1097,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self.disk_names, self.disk_rows = [], {}
 
     def build_adapters(self):
-        """Table of network adapters: icon, name, address, link speed, totals since boot."""
         self.ad_names, self.ad_rows = [], {}
         self.ad_grid = Gtk.Grid(column_spacing=24, row_spacing=10)
         for col, key in ((1, "name"), (2, "address"), (3, "speed"), (4, "received"), (5, "sent")):
@@ -1089,7 +1196,6 @@ class MainWindow(Gtk.ApplicationWindow):
         return "ethernet"
 
     def pick_iface(self):
-        """Busiest real network interface (skips lo and virtual bridges/containers when possible)."""
         try:
             stats = psutil.net_if_stats()
             io = psutil.net_io_counters(pernic=True)
@@ -1451,6 +1557,390 @@ class MainWindow(Gtk.ApplicationWindow):
         GLib.idle_add(self.refresh_services)
 
 
+    def caption(self, key):
+        lbl = Gtk.Label(xalign=0)
+        lbl.get_style_context().add_class("dim")
+        self.reg(lambda: lbl.set_text(self.t(key)))
+        return lbl
+
+    def build_settings(self, hb):
+        self._lock = False
+        self.upd_state, self.upd_msg, self.upd_run_failed = "idle", "", False
+
+        self.settings_btn = Gtk.MenuButton()
+        self.settings_btn.get_style_context().add_class("nav-settings")
+        bx = Gtk.Box(spacing=12)
+        bx.pack_start(Gtk.Image.new_from_icon_name("preferences-system-symbolic", Gtk.IconSize.MENU),
+                      False, False, 0)
+        lbl = Gtk.Label(xalign=0)
+        self.reg(lambda: lbl.set_text(self.t("settings")))
+        bx.pack_start(lbl, True, True, 0)
+        self.settings_btn.add(bx)
+
+        pop = Gtk.Popover()
+        self.set_stack = Gtk.Stack()
+        self.set_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self.set_stack.set_transition_duration(160)
+        self.set_stack.set_vhomogeneous(False)
+        self.set_stack.set_interpolate_size(True)
+
+        main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        main.set_border_width(16)
+        main.set_size_request(460, -1)
+        title = Gtk.Label(xalign=0)
+        title.get_style_context().add_class("section-title")
+        self.reg(lambda: title.set_text(self.t("settings")))
+        main.pack_start(title, False, False, 0)
+
+        main.pack_start(self.caption("language"), False, False, 0)
+        pick = Gtk.Button()
+        pick.get_style_context().add_class("lang-pick")
+        pb = Gtk.Box(spacing=10)
+        self.lang_flag = FlagImage(self.lang, 24, 16)
+        self.lang_name = Gtk.Label(xalign=0)
+        self.lang_code = Gtk.Label()
+        self.lang_code.get_style_context().add_class("dim")
+        pb.pack_start(self.lang_flag, False, False, 0)
+        pb.pack_start(self.lang_name, True, True, 0)
+        pb.pack_start(self.lang_code, False, False, 0)
+        pb.pack_start(Gtk.Image.new_from_icon_name("go-next-symbolic", Gtk.IconSize.MENU), False, False, 0)
+        pick.add(pb)
+        pick.connect("clicked", lambda b: self.set_stack.set_visible_child_name("lang"))
+        main.pack_start(pick, False, False, 0)
+
+        main.pack_start(Gtk.Separator(), False, False, 4)
+        main.pack_start(self.caption("updates"), False, False, 0)
+        self.upd_label = Gtk.Label(xalign=0)
+        self.upd_label.set_line_wrap(True)
+        self.upd_label.set_max_width_chars(52)
+        main.pack_start(self.upd_label, False, False, 0)
+        ubox = Gtk.Box(spacing=8)
+        self.upd_check_btn = Gtk.Button()
+        self.upd_check_btn.connect("clicked", lambda b: self.upd_check())
+        self.upd_go_btn = Gtk.Button()
+        self.upd_go_btn.connect("clicked", lambda b: self.upd_run())
+        self.upd_restart_btn = Gtk.Button()
+        self.upd_restart_btn.connect("clicked", lambda b: self.restart_app())
+        for b in (self.upd_check_btn, self.upd_go_btn, self.upd_restart_btn):
+            ubox.pack_start(b, False, False, 0)
+        main.pack_start(ubox, False, False, 0)
+
+        main.pack_start(Gtk.Separator(), False, False, 4)
+        about = Gtk.Grid(column_spacing=16, row_spacing=6)
+        about.attach(self.caption("version"), 0, 0, 1, 1)
+        about.attach(Gtk.Label(label=VERSION_LABEL, xalign=0), 1, 0, 1, 1)
+        about.attach(self.caption("website"), 0, 1, 1, 1)
+        link = Gtk.LinkButton.new_with_label(WEBSITE, WEBSITE_LABEL)
+        link.set_halign(Gtk.Align.START)
+        link.set_relief(Gtk.ReliefStyle.NONE)
+        about.attach(link, 1, 1, 1, 1)
+        main.pack_start(about, False, False, 0)
+
+        lpage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        lpage.set_border_width(12)
+        lhead = Gtk.Box(spacing=8)
+        back = Gtk.Button()
+        back.set_image(Gtk.Image.new_from_icon_name("go-previous-symbolic", Gtk.IconSize.BUTTON))
+        back.connect("clicked", lambda b: self.set_stack.set_visible_child_name("main"))
+        ltitle = Gtk.Label(xalign=0)
+        ltitle.get_style_context().add_class("section-title")
+        self.reg(lambda: ltitle.set_text(self.t("language")))
+        lhead.pack_start(back, False, False, 0)
+        lhead.pack_start(ltitle, True, True, 0)
+        lpage.pack_start(lhead, False, False, 0)
+        self.lang_list = Gtk.ListBox()
+        self.lang_list.get_style_context().add_class("lang-list")
+        self.lang_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        for code, name in i18n.NAMES:
+            row = Gtk.ListBoxRow()
+            row.code = code
+            rb = Gtk.Box(spacing=10)
+            rb.get_style_context().add_class("lang-row")
+            rb.pack_start(FlagImage(code, 24, 16), False, False, 0)
+            rb.pack_start(Gtk.Label(label=name, xalign=0), True, True, 0)
+            cl = Gtk.Label(label=i18n.short(code), xalign=1)
+            cl.get_style_context().add_class("dim")
+            cl.set_width_chars(7)
+            rb.pack_start(cl, False, False, 0)
+            row.check = Gtk.Label(label="")
+            row.check.set_width_chars(2)
+            rb.pack_start(row.check, False, False, 0)
+            row.add(rb)
+            self.lang_list.add(row)
+        self.lang_list.connect("row-activated", lambda lb, r: (self.set_lang(r.code),
+                                                                self.set_stack.set_visible_child_name("main")))
+        lsw = Gtk.ScrolledWindow()
+        lsw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        lsw.set_min_content_width(440)
+        lsw.set_min_content_height(560)
+        lsw.add(self.lang_list)
+        lpage.pack_start(lsw, True, True, 0)
+
+        self.set_stack.add_named(main, "main")
+        self.set_stack.add_named(lpage, "lang")
+        self.set_stack.show_all()
+        pop.add(self.set_stack)
+        pop.connect("closed", lambda p: self.set_stack.set_visible_child_full("main", Gtk.StackTransitionType.NONE))
+        pop.set_position(Gtk.PositionType.TOP)
+        self.settings_btn.set_popover(pop)
+        self.settings_btn.set_direction(Gtk.ArrowType.UP)
+
+        self.render_upd()
+
+    def update_settings_state(self):
+        self.render_upd()
+
+    def init_theme_sync(self):
+        st = Gtk.Settings.get_default()
+        self._applying = False
+        self.sys_name = st.get_property("gtk-theme-name")
+        self.sys_dark = None
+        self._portal = None
+        try:
+            self._portal = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None,
+                "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Settings", None)
+            v = self._portal.call_sync("Read", GLib.Variant("(ss)", ("org.freedesktop.appearance", "color-scheme")),
+                                       Gio.DBusCallFlags.NONE, 500, None).unpack()[0]
+            while isinstance(v, GLib.Variant):
+                v = v.unpack()
+            self._set_scheme(v)
+            self._portal.connect("g-signal", self._on_portal_signal)
+        except Exception:
+            self._portal = None
+        self._gset = None
+        if self.sys_dark is None:
+            try:
+                src = Gio.SettingsSchemaSource.get_default()
+                if src and src.lookup("org.gnome.desktop.interface", True):
+                    self._gset = Gio.Settings.new("org.gnome.desktop.interface")
+                    self._set_scheme({"prefer-dark": 1, "prefer-light": 2}.get(self._gset.get_string("color-scheme"), 0))
+                    self._gset.connect("changed::color-scheme", lambda g, k: (
+                        self._set_scheme({"prefer-dark": 1, "prefer-light": 2}.get(g.get_string(k), 0)),
+                        self.apply_theme()))
+            except Exception:
+                self._gset = None
+        st.connect("notify::gtk-theme-name", self._on_gtk_theme_changed)
+        st.connect("notify::gtk-application-prefer-dark-theme", self._on_gtk_theme_changed)
+
+    def _set_scheme(self, v):
+        if v == 1:
+            self.sys_dark = True
+        elif v == 2:
+            self.sys_dark = False
+
+    def _on_portal_signal(self, proxy, sender, signal, params):
+        if signal == "SettingChanged":
+            ns, key, val = params.unpack()
+            if ns == "org.freedesktop.appearance" and key == "color-scheme":
+                self._set_scheme(val)
+                self.apply_theme()
+
+    def _on_gtk_theme_changed(self, st, pspec):
+        if self._applying:
+            return
+        self.sys_name = st.get_property("gtk-theme-name")
+        self.apply_theme()
+
+    def apply_theme(self):
+        name = self.sys_name or ""
+        is_dark_name = bool(re.search(r"dark", name, re.I))
+        dark = self.sys_dark if self.sys_dark is not None else is_dark_name
+        want_name = name
+        if dark and not is_dark_name:
+            for cand in (name + "-Dark", name + "-dark", name + "-Dark-Theme"):
+                if theme_exists(cand):
+                    want_name = cand
+                    break
+        elif not dark and is_dark_name:
+            light = re.sub(r"[-_ ]?dark(-theme)?$", "", name, flags=re.I)
+            if light and theme_exists(light):
+                want_name = light
+        st = Gtk.Settings.get_default()
+        self._applying = True
+        try:
+            if want_name and st.get_property("gtk-theme-name") != want_name:
+                st.set_property("gtk-theme-name", want_name)
+            if st.get_property("gtk-application-prefer-dark-theme") != bool(dark):
+                st.set_property("gtk-application-prefer-dark-theme", bool(dark))
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self._applying = False
+
+    def render_upd(self):
+        st, t = self.upd_state, self.t
+        txt = {"idle": "",
+               "checking": t("checking"),
+               "latest": f"{t('up_to_date')} ({VERSION_LABEL})",
+               "available": f"{t('update_available')}: osys {self.upd_remote}",
+               "updating": t("updating"),
+               "done": t("update_done"),
+               "failed": t("update_failed") + (f": {self.upd_msg}" if self.upd_msg else "")}[st]
+        self.upd_label.set_text(txt)
+        self.upd_label.set_visible(bool(txt))
+        self.upd_check_btn.set_label(t("check_updates"))
+        self.upd_go_btn.set_label(t("update_now"))
+        self.upd_restart_btn.set_label(t("restart_app"))
+        busy = st in ("checking", "updating")
+        self.upd_check_btn.set_sensitive(not busy)
+        self.upd_check_btn.set_visible(st != "done")
+        self.upd_go_btn.set_visible(st == "available" or (st == "failed" and self.upd_run_failed))
+        self.upd_restart_btn.set_visible(st == "done")
+
+    def upd_set(self, state, msg=""):
+        self.upd_state, self.upd_msg = state, msg
+        self.render_upd()
+        return False
+
+    def upd_check(self):
+        if self.upd_state in ("checking", "updating"):
+            return
+        self.upd_run_failed = False
+        self.upd_set("checking")
+        threading.Thread(target=self._upd_check_worker, daemon=True).start()
+
+    def _upd_check_worker(self):
+        try:
+            ver = remote_version(latest_ref())
+            if not ver:
+                raise RuntimeError("version not found")
+            GLib.idle_add(self._upd_checked, ver)
+        except Exception as e:
+            GLib.idle_add(self.upd_set, "failed", str(e))
+
+    def _upd_checked(self, ver):
+        self.upd_remote = ver
+        if ver_key(ver) > ver_key(APP_VERSION):
+            self.upd_set("available")
+        else:
+            self.upd_set("latest")
+        return False
+
+    def upd_run(self):
+        script = update_script()
+        if not script:
+            self.upd_run_failed = False
+            self.upd_set("failed", "update.sh not found")
+            return
+        self.upd_set("updating")
+        threading.Thread(target=self._upd_worker, args=(script,), daemon=True).start()
+
+    def _upd_worker(self, script):
+        if os.geteuid() == 0:
+            cmd = ["/bin/sh", script]
+        elif subprocess.run(["which", "pkexec"], capture_output=True).returncode == 0:
+            cmd = ["pkexec", "/bin/sh", script]
+        else:
+            cmd = ["sudo", "-n", "/bin/sh", script]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
+            if r.returncode == 0:
+                GLib.idle_add(self.upd_set, "done")
+                return
+            lines = [x for x in (r.stderr + "\n" + r.stdout).splitlines() if x.strip()]
+            msg = self.t("need_root") if r.returncode in (126, 127) else (lines[-1] if lines else str(r.returncode))
+        except Exception as e:
+            msg = str(e)
+        self.upd_run_failed = True
+        GLib.idle_add(self.upd_set, "failed", msg)
+
+    def restart_app(self):
+        here = os.path.realpath(__file__)
+        try:
+            subprocess.Popen(["sh", "-c", 'sleep 1; exec orizon-sysmon || exec python3 "$0"', here],
+                             start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            self.error(str(e))
+            return
+        self.save_hist()
+        self.get_application().quit()
+
+    def build_system(self):
+        box = self.page("system", "system_info", [])
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        body.set_border_width(2)
+        sw.add(body)
+        box.pack_start(sw, True, True, 0)
+        self.sys_vals = {}
+        sections = [("operating_system", ["name", "kernel", "architecture", "hostname", "desktop", "session",
+                                          "boot_time", "uptime"]),
+                    ("hardware", ["cpu_model", "cores", "ram", "gpu", "board", "bios"]),
+                    ("storage", None),
+                    ("software", ["python", "gtk", "app"])]
+        for sec, fields in sections:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            card.get_style_context().add_class("card")
+            head = Gtk.Label(xalign=0)
+            head.get_style_context().add_class("card-title")
+            self.reg(lambda l=head, k=sec: l.set_text(self.t(k)))
+            card.pack_start(head, False, False, 0)
+            grid = Gtk.Grid(column_spacing=24, row_spacing=8)
+            if fields:
+                for r, f in enumerate(fields):
+                    cap = Gtk.Label(xalign=0, yalign=0)
+                    cap.get_style_context().add_class("dim")
+                    cap.set_size_request(170, -1)
+                    self.reg(lambda l=cap, k=f: l.set_text(self.t(k)))
+                    val = Gtk.Label(label="—", xalign=0, yalign=0)
+                    val.set_selectable(True)
+                    val.set_line_wrap(True)
+                    val.set_hexpand(True)
+                    val.get_style_context().add_class("sys-value")
+                    grid.attach(cap, 0, r, 1, 1)
+                    grid.attach(val, 1, r, 1, 1)
+                    self.sys_vals[f] = val
+            else:
+                self.sys_storage = grid
+            card.pack_start(grid, False, False, 0)
+            body.pack_start(card, False, False, 0)
+
+    def _sysinfo_worker(self):
+        try:
+            info = gather_sysinfo()
+        except Exception:
+            traceback.print_exc()
+            info = {}
+        GLib.idle_add(self._sysinfo_done, info)
+
+    def _sysinfo_done(self, info):
+        self.sysinfo = info
+        for key, lbl in self.sys_vals.items():
+            if key in info:
+                lbl.set_text(info[key] or "—")
+        for w in self.sys_storage.get_children():
+            w.destroy()
+        drives = info.get("drives") or [("—", "—")]
+        for r, (dev, desc) in enumerate(drives):
+            cap = Gtk.Label(label="/dev/" + dev if dev != "—" else dev, xalign=0, yalign=0)
+            cap.get_style_context().add_class("dim")
+            cap.set_size_request(170, -1)
+            val = Gtk.Label(label=desc, xalign=0, yalign=0)
+            val.set_selectable(True)
+            val.set_hexpand(True)
+            val.get_style_context().add_class("sys-value")
+            self.sys_storage.attach(cap, 0, r, 1, 1)
+            self.sys_storage.attach(val, 1, r, 1, 1)
+        self.sys_storage.show_all()
+        self.update_system_live()
+        return False
+
+    def update_system_live(self):
+        v = self.sys_vals
+        v["uptime"].set_text(fmt_uptime(time.time() - psutil.boot_time()))
+        v["cores"].set_text(f"{self.nphys} / {self.ncpu}")
+        try:
+            sw = psutil.swap_memory().total
+        except Exception:
+            sw = 0
+        v["ram"].set_text(fmt_bytes(self.mem_total) + (f"  ·  {self.t('swap')} {fmt_bytes(sw)}" if sw else ""))
+        v["app"].set_text(f"{APP_NAME}  ({VERSION_LABEL})")
+        if "cpu_model" not in self.sysinfo:
+            v["cpu_model"].set_text(self.cpu_name)
+
     def sync(self, store, index, items, ncols, mcols=None):
         seen = set()
         cols = list(range(ncols))
@@ -1613,6 +2103,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.update_users()
         elif name == "details":
             self.update_details()
+        elif name == "system":
+            self.update_system_live()
 
     def tick(self):
         now = time.monotonic()
@@ -1639,7 +2131,6 @@ class MainWindow(Gtk.ApplicationWindow):
 
 
 def setup_icons():
-    """Make the app icon available when running from the source tree (installed copies use hicolor)."""
     here = os.path.dirname(os.path.realpath(__file__))
     local = os.path.join(here, "icons")
 

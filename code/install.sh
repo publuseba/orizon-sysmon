@@ -9,7 +9,9 @@ install -d "$D"
 install -m 755 orizon-sysmon "$D/orizon-sysmon"
 rm -f "$D/devicons.py"
 for m in i18n.py flags.py; do install -m 644 "$m" "$D/$m"; done
+install -m 755 update.sh "$D/update.sh"
 ln -sf "$D/orizon-sysmon" /usr/bin/orizon-sysmon
+ln -sf "$D/update.sh" /usr/bin/osys-update
 
 (cd icons && find hicolor -type f) | while read -r f; do
     install -D -m 644 "icons/$f" "/usr/share/icons/$f"
@@ -19,4 +21,4 @@ command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -f 
 rm -f /usr/share/applications/orizon-sysmon.desktop
 install -m 644 org.freesof.OrizonSysmon.desktop /usr/share/applications/org.freesof.OrizonSysmon.desktop
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true
-echo "Installed Orizon System Monitor (osys v1.0) -> run: orizon-sysmon"
+echo "Installed Orizon System Monitor (osys v1.1) -> run: orizon-sysmon   (update: sudo osys-update)"

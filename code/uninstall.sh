@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 [ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo ./uninstall.sh"; exit 1; }
-rm -f /usr/bin/orizon-sysmon
+rm -f /usr/bin/orizon-sysmon /usr/bin/osys-update
 rm -rf /usr/lib/orizon-sysmon
 rm -f /usr/share/applications/org.freesof.OrizonSysmon.desktop /usr/share/applications/orizon-sysmon.desktop
 find /usr/share/icons/hicolor -name 'orizon-sysmon.*' -type f -delete 2>/dev/null || true

@@ -13,7 +13,6 @@ FLAG_OF = {
 
 
 def emoji(code):
-    """Flag emoji (two regional-indicator letters) for a language code, or None if there is none."""
     fid = FLAG_OF.get(code, code)
     if not fid or fid == "ct" or len(fid) != 2 or not fid.isalpha():
         return None
@@ -41,7 +40,6 @@ def L(pts, w, c):
 
 
 def star(cx, cy, ro, c, rot=-90.0, n=5, ri=None):
-    """Regular n-point star; rot = direction (degrees) of the first point."""
     ri = ro * 0.382 if ri is None else ri
     pts = []
     for i in range(n * 2):
@@ -52,7 +50,6 @@ def star(cx, cy, ro, c, rot=-90.0, n=5, ri=None):
 
 
 def bar(cx, cy, length, thick, ang_deg, c):
-    """Rotated rectangle centred on (cx, cy); length runs along ang_deg."""
     a = math.radians(ang_deg)
     ux, uy = math.cos(a) * length / 2, math.sin(a) * length / 2
     vx, vy = -math.sin(a) * thick / 2, math.cos(a) * thick / 2
@@ -258,7 +255,6 @@ def _paint(cr, p):
 
 
 def draw_flag(cr, code, width, height):
-    """Draw the flag for language `code` into a width x height box (3:2 looks right)."""
     prims = FLAGS.get(FLAG_OF.get(code, code))
     if not prims:
         return

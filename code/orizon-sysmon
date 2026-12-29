@@ -18,9 +18,9 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 APP_NAME = "Orizon System Monitor"
-APP_VERSION = "v1.1"
-WEBSITE = "https://freesof.ru"
-WEBSITE_LABEL = "freesof.ru"
+APP_VERSION = "v1.2"
+WEBSITE = "https://freesof.org"
+WEBSITE_LABEL = "freesof.org"
 GITHUB_REPO = "publuseba/orizon-sysmon"
 VERSION_LABEL = "osys " + APP_VERSION
 APP_ID = "org.freesof.OrizonSysmon"
@@ -30,11 +30,13 @@ if "--version" in sys.argv:
     print(VERSION_LABEL)
     sys.exit(0)
 
+os.environ["GTK_OVERLAY_SCROLLING"] = "0"
+
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("PangoCairo", "1.0")
-from gi.repository import Gtk, Gdk, GLib, Gio, GObject, PangoCairo
+from gi.repository import Gtk, Gdk, GLib, Gio, GObject, PangoCairo, GdkPixbuf
 import psutil
 import i18n
 import flags
@@ -44,46 +46,75 @@ CFG_FILE = os.path.join(CFG_DIR, "config.json")
 HIST_FILE = os.path.join(CFG_DIR, "history.json")
 
 CSS = b"""
-decoration { border-radius: 8px 8px 0 0; }
-headerbar { border-radius: 8px 8px 0 0; box-shadow: none; border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
-            min-height: 46px; }
-button { border-radius: 6px; padding: 5px 12px; }
-button.titlebutton { border-radius: 50%; padding: 4px; }
+decoration { border-radius: 10px; }
+.sidebar-pane { border-bottom-left-radius: 10px; }
+headerbar { border-radius: 10px 10px 0 0; box-shadow: none; padding: 0; min-height: 44px;
+            border-bottom: none; }
+button { border-radius: 8px; padding: 5px 12px; }
+button.cap { border: none; border-radius: 0; padding: 0; margin: 0; min-width: 42px; min-height: 34px;
+             background: transparent; box-shadow: none; }
+button.cap:hover { background: alpha(@theme_fg_color, 0.07); }
+button.cap:active { background: alpha(@theme_fg_color, 0.12); }
+button.cap.close:hover { background: #c42b1c; color: #fff; border-top-right-radius: 9px; }
+button.cap.close:active { background: #a52418; }
+.maximized button.cap.close { border-top-right-radius: 0; }
 entry, spinbutton { border-radius: 6px; }
-searchentry { border-radius: 6px; padding-left: 10px; padding-right: 10px; min-height: 30px;
-              background-color: alpha(@theme_fg_color, 0.06); border: 1px solid alpha(@theme_fg_color, 0.08); }
-searchentry:focus { border-bottom: 2px solid @theme_selected_bg_color; }
+entry.pill { border-radius: 15px; padding: 0 12px; min-height: 28px; box-shadow: none; background-image: none;
+             background-color: alpha(@theme_fg_color, 0.055); border: 1px solid alpha(@theme_fg_color, 0.11); }
+headerbar entry.pill { min-height: 32px; margin: 5px 0; padding-top: 0; padding-bottom: 0; border-radius: 17px; }
+entry.pill:hover { background-color: alpha(@theme_fg_color, 0.08); }
+entry.pill:focus { border-color: @theme_selected_bg_color; box-shadow: 0 0 0 1px @theme_selected_bg_color; }
+entry.pill image { margin: 0 4px; opacity: 0.75; }
 popover, popover.background { border-radius: 12px; }
 menu, .menu, .popup { border-radius: 8px; padding: 4px; }
 menuitem { border-radius: 4px; }
 scrollbar slider { border-radius: 8px; }
 .sidebar-pane { background-color: alpha(@theme_fg_color, 0.035); }
 .nav { background: transparent; }
-.nav row { padding: 11px 14px; margin: 3px 8px; border-radius: 8px; font-size: 11pt; }
-.nav row:hover { background-color: alpha(@theme_fg_color, 0.06); }
-.nav row:selected { background-color: alpha(@theme_fg_color, 0.09); color: @theme_fg_color;
-                    background-image: linear-gradient(@theme_selected_bg_color, @theme_selected_bg_color);
-                    background-size: 3px 20px; background-repeat: no-repeat; background-position: 1px 50%; }
-button.nav-settings { background-image: none; background-color: transparent; border-color: transparent; box-shadow: none;
-                      padding: 11px 14px; margin: 3px 8px 10px 8px; border-radius: 8px; font-size: 11pt; }
-button.nav-settings:hover, button.nav-settings:checked { background-color: alpha(@theme_fg_color, 0.08); }
+.nav row { min-height: 44px; padding: 0 8px; margin: 3px 16px; border-radius: 10px; }
+.nav row:hover { background-color: alpha(@theme_fg_color, 0.07); }
+.nav row:selected { color: @theme_fg_color; background-color: alpha(@theme_selected_bg_color, 0.20);
+    background-image: linear-gradient(@theme_selected_bg_color, @theme_selected_bg_color);
+    background-size: 4px 18px; background-repeat: no-repeat; background-position: 0 50%; }
+button.nav-settings { background: transparent; border: none; box-shadow: none; min-height: 44px;
+    padding: 0 8px; margin: 3px 16px 13px 16px; border-radius: 10px; }
+button.nav-settings:hover, button.nav-settings.active { background: alpha(@theme_fg_color, 0.08); }
+.brand { font-size: 12px; }
 .page-title { font-size: 16pt; font-weight: 600; }
 .stat-value { font-size: 16pt; }
 .dim { opacity: 0.6; }
 .small { font-size: 8pt; }
-.perf-tile { padding: 14px 10px 12px 10px; border-radius: 8px; background-image: none; box-shadow: none;
+.perf-tile { padding: 14px 10px 12px 10px; border-radius: 12px; background-image: none; box-shadow: none;
              border: 1px solid alpha(@theme_fg_color, 0.10); background-color: alpha(@theme_fg_color, 0.04); }
 .perf-tile:hover { background-color: alpha(@theme_fg_color, 0.08); }
+.perf-tile.active { background-color: alpha(@theme_selected_bg_color, 0.20); }
+button.eye { padding: 2px 6px; min-height: 0; min-width: 0; background: transparent; border: none; box-shadow: none; }
+button.eye:hover { background: alpha(@theme_fg_color, 0.08); }
+scrollbar { background: transparent; border: none; }
+scrollbar.vertical slider { min-width: 6px; min-height: 40px; border: 3px solid transparent; border-radius: 9px;
+    background-color: alpha(@theme_fg_color, 0.28); }
+scrollbar.vertical slider:hover { background-color: alpha(@theme_fg_color, 0.45); }
+.titlebar:not(headerbar) { background: transparent; border: none; box-shadow: none; padding: 0; }
+popover.winmenu { padding: 5px; border-radius: 9px; }
+button.menurow { min-height: 36px; padding: 0 12px; border: none; border-radius: 5px; background: transparent; box-shadow: none; }
+button.menurow:hover { background: alpha(@theme_fg_color, 0.07); }
+button.menurow.danger:hover { background: rgba(232, 17, 35, 0.16); }
+.card.group { padding: 0; }
+.card.hero-card { padding: 18px 20px 12px 20px; }
+.app-name { font-size: 22px; font-weight: bold; }
+.group-title { font-weight: bold; }
+button.setrow { padding: 10px 16px; min-height: 40px; border: none; border-radius: 11px; background: transparent; box-shadow: none; }
+button.setrow:hover { background: alpha(@theme_fg_color, 0.06); }
 .tile-name { font-size: 12pt; font-weight: 600; }
 .lang-row { padding: 6px 8px; }
 .lang-list row { border-radius: 6px; margin: 1px 4px; }
 .hero-value { font-size: 32pt; font-weight: 300; }
 .section-title { font-size: 12pt; font-weight: 600; }
-.table-card { border-radius: 8px; padding: 2px; border: 1px solid alpha(@theme_fg_color, 0.10);
+.table-card { border-radius: 12px; padding: 2px; border: 1px solid alpha(@theme_fg_color, 0.10);
               background-color: alpha(@theme_fg_color, 0.025); }
 .table-card scrolledwindow { border-radius: 6px; }
 treeview header button { border-radius: 0; padding: 6px 10px; }
-.card { border-radius: 8px; padding: 12px 16px; border: 1px solid alpha(@theme_fg_color, 0.10);
+.card { border-radius: 12px; padding: 12px 16px; border: 1px solid alpha(@theme_fg_color, 0.10);
         background-color: alpha(@theme_fg_color, 0.04); }
 .card-title { font-size: 11pt; font-weight: 600; }
 .sys-value { font-weight: 500; }
@@ -104,14 +135,14 @@ MENU_ICONS = {
 }
 
 PAGES = [
-    ("processes", "view-list-symbolic"),
-    ("performance", "utilities-system-monitor-symbolic"),
-    ("app_history", "document-open-recent-symbolic"),
-    ("startup", "system-run-symbolic"),
-    ("users", "system-users-symbolic"),
-    ("details", "view-list-bullet-symbolic"),
-    ("services", "applications-system-symbolic"),
-    ("system", "computer-symbolic"),
+    ("processes", "processes"),
+    ("performance", "performance"),
+    ("app_history", "app_history"),
+    ("startup", "startup"),
+    ("users", "users"),
+    ("details", "details"),
+    ("services", "services"),
+    ("system", "system"),
 ]
 
 PROC_ATTRS = ["pid", "name", "username", "cpu_percent", "memory_info", "num_threads",
@@ -504,25 +535,77 @@ class StatBox(Gtk.Box):
 class BarRow(Gtk.Box):
 
     def __init__(self, cls, cap_width=0, val_width=0):
-        super().__init__(spacing=10)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        head = Gtk.Box(spacing=8)
         self.cap = Gtk.Label(xalign=0)
         self.cap.set_ellipsize(3)
-        if cap_width:
-            self.cap.set_width_chars(cap_width)
-            self.cap.set_max_width_chars(cap_width)
+        self.val = Gtk.Label(xalign=1)
+        self.val.set_ellipsize(3)
+        head.pack_start(self.cap, True, True, 0)
+        head.pack_end(self.val, False, False, 0)
         self.bar = Gtk.ProgressBar()
         self.bar.get_style_context().add_class(cls)
-        self.bar.set_valign(Gtk.Align.CENTER)
-        self.val = Gtk.Label(xalign=1)
-        if val_width:
-            self.val.set_width_chars(val_width)
-        self.pack_start(self.cap, False, False, 0)
-        self.pack_start(self.bar, True, True, 0)
-        self.pack_start(self.val, False, False, 0)
+        self.pack_start(head, False, False, 0)
+        self.pack_start(self.bar, False, False, 0)
 
     def set(self, frac, text):
         self.bar.set_fraction(max(0.0, min(1.0, frac)))
         self.val.set_text(text)
+
+
+class Graph(Gtk.DrawingArea):
+    """График за 60 отсчётов, как в диспетчере задач Windows."""
+
+    def __init__(self, color, w, h, auto=False):
+        super().__init__()
+        self.color, self.auto = color, auto
+        self.data = [0.0] * 60
+        self.set_size_request(w, h)
+        self.connect("draw", self.draw_graph)
+
+    def push(self, value):
+        self.data = self.data[1:] + [max(0.0, value)]
+        self.queue_draw()
+
+    def draw_graph(self, area, cr):
+        w, h = self.get_allocated_width(), self.get_allocated_height()
+        c = self.color
+        big = h > 100
+        top = max(max(self.data), 1024.0) if self.auto else 1.0
+        rounded(cr, 0.5, 0.5, w - 1, h - 1, 8 if big else 6)
+        cr.set_source_rgba(c[0], c[1], c[2], 0.06)
+        cr.fill_preserve()
+        cr.save()
+        cr.clip_preserve()
+        cr.new_path()
+        cr.set_line_width(1.0)
+        if big:
+            cr.set_source_rgba(c[0], c[1], c[2], 0.16)
+            for i in range(1, 10):
+                cr.move_to(0, int(h * i / 10) + 0.5)
+                cr.line_to(w, int(h * i / 10) + 0.5)
+            for i in range(1, 6):
+                cr.move_to(int(w * i / 6) + 0.5, 0)
+                cr.line_to(int(w * i / 6) + 0.5, h)
+            cr.stroke()
+        pts = [(w * i / 59.0, h - 1 - min(1.0, v / top) * (h - 3)) for i, v in enumerate(self.data)]
+        cr.move_to(0, h)
+        for p in pts:
+            cr.line_to(*p)
+        cr.line_to(w, h)
+        cr.close_path()
+        cr.set_source_rgba(c[0], c[1], c[2], 0.25)
+        cr.fill()
+        for p in pts:
+            cr.line_to(*p)
+        cr.set_source_rgb(*c)
+        cr.set_line_width(1.5)
+        cr.stroke()
+        cr.restore()
+        rounded(cr, 0.5, 0.5, w - 1, h - 1, 8 if big else 6)
+        cr.set_source_rgba(c[0], c[1], c[2], 0.75)
+        cr.set_line_width(1.0)
+        cr.stroke()
 
 
 class PerfTile(Gtk.FlowBoxChild):
@@ -534,19 +617,21 @@ class PerfTile(Gtk.FlowBoxChild):
         self.btn = Gtk.Button()
         self.btn.set_relief(Gtk.ReliefStyle.NONE)
         self.btn.get_style_context().add_class("perf-tile")
-        self.btn.set_size_request(190, -1)
         self.btn.connect("clicked", lambda b: on_open(dev))
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.icon = DeviceIcon(kind, color, 56)
-        self.name = Gtk.Label()
+        box = Gtk.Box(spacing=10)
+        self.graph = Graph(color, 56, 40, auto=dev == "net")
+        self.graph.set_valign(Gtk.Align.CENTER)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.name = Gtk.Label(xalign=0)
         self.name.get_style_context().add_class("tile-name")
-        self.sub = Gtk.Label(label="—")
+        self.sub = Gtk.Label(label="—", xalign=0)
         self.sub.get_style_context().add_class("dim")
         self.sub.set_ellipsize(3)
-        self.sub.set_max_width_chars(24)
-        box.pack_start(self.icon, False, False, 0)
-        box.pack_start(self.name, False, False, 0)
-        box.pack_start(self.sub, False, False, 0)
+        self.sub.set_max_width_chars(14)
+        text.pack_start(self.name, False, False, 0)
+        text.pack_start(self.sub, False, False, 0)
+        box.pack_start(self.graph, False, False, 0)
+        box.pack_start(text, True, True, 0)
         self.btn.add(box)
         self.add(self.btn)
         win.reg(self.retranslate)
@@ -568,18 +653,17 @@ class PerfPanel(Gtk.Box):
         self.set_border_width(8)
         head = Gtk.Box(spacing=10)
         self.back = Gtk.Button()
+        self.back.set_no_show_all(True)
         self.back.set_image(Gtk.Image.new_from_icon_name("go-previous-symbolic", Gtk.IconSize.BUTTON))
         self.back.set_always_show_image(True)
         self.back.connect("clicked", lambda b: on_back())
         win.reg(lambda: self.back.set_label(win.t("back")))
-        self.icon = DeviceIcon(kind, None, 32)
         self.title = Gtk.Label(xalign=0)
         self.title.get_style_context().add_class("page-title")
         self.sub = Gtk.Label(xalign=1)
         self.sub.get_style_context().add_class("dim")
         self.sub.set_ellipsize(3)
         head.pack_start(self.back, False, False, 0)
-        head.pack_start(self.icon, False, False, 0)
         head.pack_start(self.title, False, False, 0)
         head.pack_end(self.sub, True, True, 0)
         self.pack_start(head, False, False, 0)
@@ -588,19 +672,24 @@ class PerfPanel(Gtk.Box):
         body.set_border_width(6)
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        body.set_margin_end(12)
         sw.add(body)
         self.pack_start(sw, True, True, 0)
 
         self.stats = {}
-        heroes = Gtk.Box(spacing=72)
+        heroes = Gtk.Box(spacing=48)
         for k in stat_keys[:hero]:
             sb = StatBox(win, k, hero=True)
             heroes.pack_start(sb, False, False, 0)
             self.stats[k] = sb
         body.pack_start(heroes, False, False, 4)
 
+        key = bar_cls.split("-")[1]
+        color = dict(cpu=COL_CPU, mem=COL_MEM, disk=COL_DISK, net=COL_NET)[key]
+        self.graph = Graph(color, -1, 220, auto=key == "net")
+        body.pack_start(self.graph, False, False, 0)
         self.bar = None
-        if big_bar:
+        if False:
             self.bar = Gtk.ProgressBar()
             self.bar.get_style_context().add_class(bar_cls)
             self.bar.get_style_context().add_class("big")
@@ -608,10 +697,15 @@ class PerfPanel(Gtk.Box):
 
         rest = stat_keys[hero:]
         if rest:
-            grid = Gtk.Grid(column_spacing=48, row_spacing=12)
+            grid = Gtk.FlowBox()
+            grid.set_selection_mode(Gtk.SelectionMode.NONE)
+            grid.set_min_children_per_line(1)
+            grid.set_max_children_per_line(4)
+            grid.set_column_spacing(24)
+            grid.set_row_spacing(8)
             for i, k in enumerate(rest):
                 sb = StatBox(win, k)
-                grid.attach(sb, i % 4, i // 4, 1, 1)
+                grid.add(sb)
                 self.stats[k] = sb
             body.pack_start(grid, False, False, 0)
 
@@ -629,6 +723,210 @@ class PerfPanel(Gtk.Box):
     def set_bar(self, frac):
         if self.bar:
             self.bar.set_fraction(max(0.0, min(1.0, frac)))
+
+
+UI_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ui")
+
+
+PI = 3.14159265
+
+
+def rounded(cr, x, y, w, h, r):
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -PI / 2, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, PI / 2)
+    cr.arc(x + r, y + h - r, r, PI / 2, PI)
+    cr.arc(x + r, y + r, r, PI, PI * 1.5)
+    cr.close_path()
+
+
+def side_icon(name):
+    """Контурные значки 20×20 в духе диспетчера задач Windows 11, цвет берётся из темы."""
+    area = Gtk.DrawingArea()
+    area.set_size_request(24, 24)
+    area.set_valign(Gtk.Align.CENTER)
+
+    def circle(cr, x, y, r):
+        cr.new_sub_path()
+        cr.arc(x, y, r, 0, 2 * PI)
+
+    def line(cr, *p):
+        cr.move_to(*p[0])
+        for q in p[1:]:
+            cr.line_to(*q)
+
+    def draw(w, cr):
+        ctx = w.get_style_context()
+        Gdk.cairo_set_source_rgba(cr, ctx.get_color(ctx.get_state()))
+        cr.translate(2, 2)
+        cr.set_line_width(1.4)
+        cr.set_line_cap(1)
+        cr.set_line_join(1)
+        if name == "processes":
+            for x, y in ((2.5, 2.5), (11.5, 2.5), (2.5, 11.5), (11.5, 11.5)):
+                rounded(cr, x, y, 6, 6, 1.5)
+        elif name == "performance":
+            rounded(cr, 2, 2.5, 16, 15, 3)
+            line(cr, (2, 11), (6, 11), (8, 6.5), (11.5, 14), (13.5, 9.5), (18, 9.5))
+        elif name == "app_history":
+            cr.new_sub_path()
+            cr.arc(10, 10, 7.5, PI * 1.12, PI * 0.93)
+            line(cr, (2.4, 3.6), (2.8, 7.2), (6.4, 6.8))
+            line(cr, (10, 6), (10, 10), (13, 12))
+        elif name == "startup":
+            cr.new_sub_path()
+            cr.arc(10, 11, 8, PI * 0.82, PI * 2.18)
+            line(cr, (10, 11), (13.8, 7.2))
+            circle(cr, 10, 11, 1.2)
+        elif name == "users":
+            circle(cr, 7.5, 6.5, 3)
+            rounded(cr, 2, 12, 11, 5.5, 2.7)
+            circle(cr, 14.5, 7.5, 2.2)
+            line(cr, (15, 12), (16.5, 12), (18, 13.5), (18, 14.5), (16.5, 16), (15, 16))
+        elif name == "details":
+            for y in (5, 10, 15):
+                circle(cr, 3.5, y, 0.7)
+                line(cr, (7, y), (17.5, y))
+        elif name == "services":
+            line(cr, (3, 6), (7, 6))
+            cr.arc(9.5, 5, 2.5, PI * 0.87, PI * 2.13)
+            line(cr, (12, 6), (15, 6), (15, 9))
+            cr.arc(15.5, 11.5, 2.5, -PI * 0.6, PI * 0.6)
+            line(cr, (15, 14), (15, 17.5), (3, 17.5))
+            cr.close_path()
+        elif name == "system":
+            rounded(cr, 2, 3, 16, 11, 2)
+            line(cr, (7, 17.5), (13, 17.5))
+            line(cr, (10, 14), (10, 17.5))
+        else:  # settings: шестерёнка
+            import math
+            for i in range(32):
+                a = 2 * PI * i / 32 - PI / 16
+                r = 8.3 if i % 4 in (1, 2) else 6.4
+                pt = (10 + r * math.cos(a), 10 + r * math.sin(a))
+                (cr.line_to if i else cr.move_to)(*pt)
+            cr.close_path()
+            circle(cr, 10, 10, 2.6)
+        cr.stroke()
+
+    area.connect("draw", draw)
+    return area
+
+
+TITLE_H, CAP_W = 44, 46
+
+
+class CapButton(Gtk.DrawingArea):
+    """Кнопка шапки 1:1 как в «Параметрах». Рисуется целиком сама, тема GTK не влияет."""
+
+    def __init__(self, kind, action):
+        super().__init__()
+        self.kind, self.hover, self.down = kind, False, False
+        self.set_size_request(CAP_W, TITLE_H)
+        self.set_valign(Gtk.Align.START)
+        self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK |
+                        Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK)
+        self.connect("draw", self.draw_button)
+        self.connect("enter-notify-event", lambda *a: self.state_change(hover=True))
+        self.connect("leave-notify-event", lambda *a: self.state_change(hover=False))
+        self.connect("button-press-event", lambda w, e: e.button == 1 and self.state_change(down=True))
+
+        def release(w, e):
+            if e.button == 1:
+                self.state_change(down=False)
+                if 0 <= e.x < CAP_W and 0 <= e.y < TITLE_H:
+                    action()
+            return True
+        self.connect("button-release-event", release)
+
+    def state_change(self, **kw):
+        self.__dict__.update(kw)
+        self.queue_draw()
+        return True
+
+    def set_kind(self, kind):
+        self.kind = kind
+        self.queue_draw()
+
+    def draw_button(self, area, cr):
+        top = self.get_toplevel()
+        fg = top.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        close = self.kind == "close"
+        if self.hover or self.down:
+            if close:
+                cr.set_source_rgb(*((0.647, 0.141, 0.094) if self.down else (0.769, 0.169, 0.11)))
+                r = 0 if top.is_maximized() else 9
+                cr.move_to(0, 0)
+                cr.arc(CAP_W - r, r, r, -PI / 2, 0)
+                cr.line_to(CAP_W, TITLE_H)
+                cr.line_to(0, TITLE_H)
+                cr.close_path()
+            else:
+                cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.12 if self.down else 0.07)
+                cr.rectangle(0, 0, CAP_W, TITLE_H)
+            cr.fill()
+        if close and (self.hover or self.down):
+            cr.set_source_rgb(1, 1, 1)
+        else:
+            Gdk.cairo_set_source_rgba(cr, fg)
+        cr.translate((CAP_W - 16) // 2, (TITLE_H - 16) // 2)
+        cr.set_line_width(1.15 if close else 1.0)
+        cr.set_line_cap(1)
+        cr.set_line_join(1)
+        if self.kind == "minimize":
+            cr.move_to(3, 8.5)
+            cr.line_to(13, 8.5)
+        elif self.kind == "maximize":
+            rounded(cr, 3.5, 3.5, 9, 9, 1.6)
+        elif self.kind == "restore":
+            rounded(cr, 3.5, 6.5, 6, 6, 1.4)
+            cr.move_to(6.5, 3.5)
+            cr.arc(10.9, 5.1, 1.6, -PI / 2, 0)
+            cr.line_to(12.5, 9.5)
+        else:
+            for x1, x2 in ((3.6, 12.4), (12.4, 3.6)):
+                cr.move_to(x1, 3.6)
+                cr.line_to(x2, 12.4)
+        cr.stroke()
+
+
+HIDDEN_IP = "•••.•••.•••.•••"
+
+
+def eye_toggle(win):
+    """Кнопка-глаз: скрыть или показать IP-адрес."""
+    btn = Gtk.ToggleButton()
+    btn.get_style_context().add_class("eye")
+    btn.set_active(bool(win.cfg.get("hide_ip")))
+    btn.set_valign(Gtk.Align.CENTER)
+    area = Gtk.DrawingArea()
+    area.set_size_request(20, 16)
+
+    def draw(w, cr):
+        ctx = btn.get_style_context()
+        Gdk.cairo_set_source_rgba(cr, ctx.get_color(ctx.get_state()))
+        cr.set_line_width(1.4)
+        cr.set_line_cap(1)
+        cr.move_to(1.5, 8)
+        cr.curve_to(6, 1.5, 14, 1.5, 18.5, 8)
+        cr.curve_to(14, 14.5, 6, 14.5, 1.5, 8)
+        cr.new_sub_path()
+        cr.arc(10, 8, 2.6, 0, 2 * PI)
+        if btn.get_active():
+            cr.move_to(3.5, 14.5)
+            cr.line_to(16.5, 1.5)
+        cr.stroke()
+
+    def toggled(b):
+        win.cfg["hide_ip"] = b.get_active()
+        save_json(CFG_FILE, win.cfg)
+        win.show_ips()
+        area.queue_draw()
+
+    area.connect("draw", draw)
+    btn.add(area)
+    btn.connect("toggled", toggled)
+    return btn
 
 
 class MainWindow(Gtk.ApplicationWindow):
@@ -726,6 +1024,99 @@ class MainWindow(Gtk.ApplicationWindow):
         for row in self.lang_list.get_children():
             row.check.set_text("✓" if row.code == self.lang else "")
 
+    def apply_window_look(self):
+        ctx = self.get_style_context()
+        ok, win = ctx.lookup_color("theme_bg_color")
+        if not ok:
+            return
+        dark = (max(win.red, win.green, win.blue) + min(win.red, win.green, win.blue)) / 2 < 0.5
+        base, k = ((0x20, 0x20, 0x20), 0.65) if dark else ((0xf6, 0xf5, 0xf4), 0.75)
+        rgb = [round(a * 255 * (1 - k) + b * k) for a, b in zip((win.red, win.green, win.blue), base)]
+        css = Gtk.CssProvider()
+        css.load_from_data((
+            "headerbar, headerbar:backdrop { background: rgb(%d,%d,%d); }"
+            "decoration { border: 1px solid alpha(@theme_fg_color, 0.11); }"
+            ".maximized decoration { border: none; border-radius: 0; }" % tuple(rgb)).encode())
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+
+    def on_title_press(self, widget, event):
+        if event.button != 3:
+            return False
+        ru = self.lang == "ru"
+        big = self.is_maximized()
+        full = bool(self.get_window().get_state() & Gdk.WindowState.FULLSCREEN)
+        pop = Gtk.Popover.new(widget)
+        pop.get_style_context().add_class("winmenu")
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(event.x), int(event.y), 1, 1
+        pop.set_pointing_to(rect)
+        pop.set_position(Gtk.PositionType.BOTTOM)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        col.set_size_request(290, -1)
+
+        def add(icon, text, action, shortcut="", cls=None):
+            row = Gtk.Button()
+            row.get_style_context().add_class("menurow")
+            if cls:
+                row.get_style_context().add_class(cls)
+            line = Gtk.Box(spacing=12)
+            path = os.path.join(UI_DIR, icon + ".svg")
+            fg = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+            color = "#%02x%02x%02x" % (int(fg.red * 255), int(fg.green * 255), int(fg.blue * 255))
+            image = Gtk.Image()
+            image.set_size_request(18, 18)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as fh:
+                    data = fh.read().replace("#e6edf3", color)
+                loader = GdkPixbuf.PixbufLoader()
+                loader.set_size(18, 18)
+                loader.write(data.encode())
+                loader.close()
+                image.set_from_pixbuf(loader.get_pixbuf())
+            line.pack_start(image, False, False, 0)
+            line.pack_start(Gtk.Label(label=text, xalign=0), True, True, 0)
+            hint = Gtk.Label(label=shortcut)
+            hint.get_style_context().add_class("dim")
+            line.pack_end(hint, False, False, 0)
+            row.add(line)
+            row.connect("clicked", lambda _: (pop.popdown(), action()))
+            col.pack_start(row, False, False, 0)
+
+        add("cap-restore" if big else "cap-maximize",
+            ("Восстановить" if big else "Развернуть") if ru else ("Restore" if big else "Maximize"),
+            self.unmaximize if big else self.maximize)
+        add("cap-minimize", "Свернуть" if ru else "Minimize", self.iconify)
+        add("cap-fullscreen-exit" if full else "cap-fullscreen",
+            ("Выйти из полного экрана" if full else "На весь экран") if ru else
+            ("Exit full screen" if full else "Full screen"),
+            self.unfullscreen if full else self.fullscreen, "F11")
+        col.pack_start(Gtk.Separator(), False, False, 3)
+        add("help-about", self.t("settings"), self.show_settings)
+        col.pack_start(Gtk.Separator(), False, False, 3)
+        add("cap-close", "Закрыть" if ru else "Close", self.close, "Ctrl+Q", "danger")
+        pop.add(col)
+        col.show_all()
+        pop.popup()
+        return True
+
+    def on_window_keys(self, widget, event):
+        if event.keyval == Gdk.KEY_F11:
+            full = self.get_window().get_state() & Gdk.WindowState.FULLSCREEN
+            (self.unfullscreen if full else self.fullscreen)()
+            return True
+        if event.state & Gdk.ModifierType.CONTROL_MASK and event.keyval in (Gdk.KEY_q, Gdk.KEY_Q):
+            self.close()
+            return True
+        return False
+
+    def on_window_state(self, win, event):
+        big = bool(event.new_window_state & Gdk.WindowState.MAXIMIZED)
+        self.b_max.set_kind("restore" if big else "maximize")
+        ctx = self.get_style_context()
+        (ctx.add_class if big else ctx.remove_class)("maximized")
+        return False
+
     def build_ui(self):
         prov = Gtk.CssProvider()
         prov.load_from_data(CSS)
@@ -733,31 +1124,59 @@ class MainWindow(Gtk.ApplicationWindow):
             Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
         hb = Gtk.HeaderBar()
-        hb.set_show_close_button(True)
+        hb.set_show_close_button(False)
+        hb.set_property("spacing", 0)
+        Gtk.IconTheme.get_default().append_search_path(UI_DIR)
+        brand = Gtk.Box(spacing=10)
+        brand.set_margin_start(6)
+        logo = Gtk.Image.new_from_icon_name(ICON_NAME, Gtk.IconSize.LARGE_TOOLBAR)
+        logo.set_pixel_size(18)
+        brand.pack_start(logo, False, False, 0)
+        brand_name = Gtk.Label()
+        brand_name.get_style_context().add_class("brand")
+        self.reg(lambda: brand_name.set_text(self.t("title")))
+        brand.pack_start(brand_name, False, False, 0)
+        hb.pack_start(brand)
+        caps = Gtk.Box(spacing=4)
+        caps.set_valign(Gtk.Align.START)
+        self.b_max = CapButton("maximize", lambda: self.unmaximize() if self.is_maximized() else self.maximize())
+        for b in (CapButton("minimize", self.iconify), self.b_max, CapButton("close", self.close)):
+            caps.pack_start(b, False, False, 0)
+        hb.pack_end(caps)
+        self.connect("window-state-event", self.on_window_state)
+        self.apply_window_look()
         self.search = Gtk.SearchEntry()
-        self.search.set_size_request(380, -1)
+        self.search.set_size_request(400, -1)
+        self.search.set_valign(Gtk.Align.CENTER)
+        self.search.get_style_context().add_class("pill")
+        self.search.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "orizon-search-symbolic")
         self.search.connect("changed", self.on_search)
         self.search.connect("stop-search", lambda e: e.set_text(""))
         hb.set_custom_title(self.search)
 
 
         self.build_settings(hb)
-        self.set_titlebar(hb)
+        grip = Gtk.EventBox()
+        grip.set_visible_window(False)
+        grip.add(hb)
+        grip.connect("button-press-event", self.on_title_press)
+        self.connect("key-press-event", self.on_window_keys)
+        self.set_titlebar(grip)
 
         root = Gtk.Box()
         self.add(root)
 
 
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        side.set_size_request(260, -1)
+        side.set_size_request(300, -1)
         self.nav = Gtk.ListBox()
-        self.nav.set_selection_mode(Gtk.SelectionMode.BROWSE)
+        self.nav.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.nav.get_style_context().add_class("nav")
         for key, icon in PAGES:
             row = Gtk.ListBoxRow()
             row.page = key
             box = Gtk.Box(spacing=12)
-            box.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR), False, False, 0)
+            box.pack_start(side_icon(icon), False, False, 0)
             lbl = Gtk.Label(xalign=0)
             box.pack_start(lbl, True, True, 0)
             row.add(box)
@@ -783,10 +1202,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.build_details()
         self.build_services()
         self.build_system()
+        self.page("settings", "settings", []).pack_start(self.set_stack, True, True, 0)
 
         self.show_all()
         self.nav.connect("row-selected", self.on_nav)
         self.nav.select_row(self.nav.get_row_at_index(0))
+        self.nav.get_row_at_index(0).grab_focus()
 
     def page(self, name, title_key, buttons):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -799,6 +1220,13 @@ class MainWindow(Gtk.ApplicationWindow):
         for bkey, cb in buttons + [("run_task", self.run_task)]:
             btn = Gtk.Button()
             self.reg(lambda b=btn, k=bkey: b.set_label(self.t(k)))
+            if bkey == "run_task":
+                img = Gtk.Image.new_from_icon_name("orizon-newtask-symbolic", Gtk.IconSize.LARGE_TOOLBAR)
+                img.set_pixel_size(20)
+                img.set_margin_end(8)
+                btn.set_image(img)
+                btn.set_always_show_image(True)
+                btn.set_image_position(Gtk.PositionType.LEFT)
             btn.connect("clicked", lambda b, f=cb: f())
             top.pack_start(btn, False, False, 0)
         box.pack_start(top, False, False, 0)
@@ -1021,8 +1449,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.tile_flow.set_homogeneous(True)
         self.tile_flow.set_valign(Gtk.Align.START)
         self.tile_flow.set_min_children_per_line(1)
-        self.tile_flow.set_max_children_per_line(6)
-        self.tile_flow.set_row_spacing(12)
+        self.tile_flow.set_max_children_per_line(1)
+        self.tile_flow.set_row_spacing(4)
         self.tile_flow.set_column_spacing(12)
         self.tile_flow.set_margin_top(8)
         self.tile_flow.set_margin_bottom(8)
@@ -1039,7 +1467,7 @@ class MainWindow(Gtk.ApplicationWindow):
         tsw = Gtk.ScrolledWindow()
         tsw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         tsw.add(self.tile_flow)
-        self.perf_pages.add_named(tsw, "devices")
+        tsw.set_size_request(230, -1)
 
 
         self.perf_stack = Gtk.Stack()
@@ -1066,9 +1494,11 @@ class MainWindow(Gtk.ApplicationWindow):
         for name, pan in (("cpu", self.pan_cpu), ("mem", self.pan_mem),
                           ("disk", self.pan_disk), ("net", self.pan_net)):
             self.perf_stack.add_named(pan, name)
-        self.perf_pages.add_named(self.perf_stack, "detail")
-        self.perf_pages.set_visible_child_name("devices")
-        box.pack_start(self.perf_pages, True, True, 0)
+        split = Gtk.Box(spacing=8)
+        split.pack_start(tsw, False, False, 0)
+        split.pack_start(self.perf_stack, True, True, 0)
+        box.pack_start(split, True, True, 0)
+        self.open_device("cpu")
 
 
     def build_cpu_cores(self):
@@ -1098,13 +1528,17 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def build_adapters(self):
         self.ad_names, self.ad_rows = [], {}
-        self.ad_grid = Gtk.Grid(column_spacing=24, row_spacing=10)
-        for col, key in ((1, "name"), (2, "address"), (3, "speed"), (4, "received"), (5, "sent")):
-            lbl = Gtk.Label(xalign=0)
-            lbl.get_style_context().add_class("dim")
-            self.reg(lambda l=lbl, k=key: l.set_text(self.t(k)))
-            self.ad_grid.attach(lbl, col, 0, 1, 1)
-        self.pan_net.extra.pack_start(self.ad_grid, False, False, 0)
+        box = self.pan_net.stats["address"]
+        cap = box.cap
+        box.remove(cap)
+        row = Gtk.Box(spacing=8)
+        row.pack_start(cap, False, False, 0)
+        row.pack_start(eye_toggle(self), False, False, 0)
+        row.show_all()
+        box.pack_start(row, False, False, 0)
+        box.reorder_child(row, 0)
+        self.ad_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.pan_net.extra.pack_start(self.ad_box, False, False, 0)
 
     def refresh_disk_rows(self):
         parts, seen = [], {}
@@ -1140,6 +1574,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 continue
             self.disk_rows[pt.mountpoint].set(u.percent / 100.0, f"{fmt_bytes(u.used)} / {fmt_bytes(u.total)}")
 
+    def show_ips(self):
+        hide = bool(self.cfg.get("hide_ip"))
+        ip = getattr(self, "net_ip", "—")
+        self.pan_net.stats["address"].set(HIDDEN_IP if hide and ip != "—" else ip)
+        self.refresh_adapters()
+
     def refresh_adapters(self):
         try:
             stats = psutil.net_if_stats()
@@ -1153,17 +1593,36 @@ class MainWindow(Gtk.ApplicationWindow):
                 for w in widgets["all"]:
                     w.destroy()
             self.ad_rows, self.ad_names = {}, names
-            for r, n in enumerate(names, 1):
-                icon = DeviceIcon(self.iface_kind(n), None, 24)
+            for n in names:
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+                card.get_style_context().add_class("card")
+                head = Gtk.Box(spacing=8)
+                head.pack_start(DeviceIcon(self.iface_kind(n), None, 24), False, False, 0)
                 name = Gtk.Label(label=n, xalign=0)
                 name.get_style_context().add_class("tile-name")
-                cells = [Gtk.Label(xalign=0) for _ in range(4)]
-                self.ad_grid.attach(icon, 0, r, 1, 1)
-                self.ad_grid.attach(name, 1, r, 1, 1)
-                for c, lbl in enumerate(cells, 2):
-                    self.ad_grid.attach(lbl, c, r, 1, 1)
-                self.ad_rows[n] = {"cells": cells, "all": [icon, name] + cells}
-            self.ad_grid.show_all()
+                name.set_ellipsize(3)
+                head.pack_start(name, True, True, 0)
+                flow = Gtk.FlowBox()
+                flow.set_selection_mode(Gtk.SelectionMode.NONE)
+                flow.set_max_children_per_line(4)
+                flow.set_column_spacing(20)
+                cells = []
+                for key in ("address", "speed", "received", "sent"):
+                    cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                    cap = Gtk.Label(xalign=0)
+                    cap.get_style_context().add_class("dim")
+                    cap.set_text(self.t(key))
+                    self.reg(lambda l=cap, k=key: l.set_text(self.t(k)))
+                    val = Gtk.Label(xalign=0)
+                    cell.pack_start(cap, False, False, 0)
+                    cell.pack_start(val, False, False, 0)
+                    flow.add(cell)
+                    cells.append(val)
+                card.pack_start(head, False, False, 0)
+                card.pack_start(flow, False, False, 0)
+                self.ad_box.pack_start(card, False, False, 0)
+                self.ad_rows[n] = {"cells": cells, "all": [card]}
+            self.ad_box.show_all()
         for n in names:
             ip = "—"
             for a in addrs.get(n, []):
@@ -1171,7 +1630,7 @@ class MainWindow(Gtk.ApplicationWindow):
                     ip = a.address
                     break
             st, c = stats[n], io.get(n)
-            vals = [ip, f"{st.speed} Mbit/s" if st.speed else "—",
+            vals = [HIDDEN_IP if self.cfg.get("hide_ip") and ip != "—" else ip, f"{st.speed} Mbit/s" if st.speed else "—",
                     fmt_bytes(c.bytes_recv) if c else "—", fmt_bytes(c.bytes_sent) if c else "—"]
             for lbl, v in zip(self.ad_rows[n]["cells"], vals):
                 lbl.set_text(v)
@@ -1180,10 +1639,12 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def open_device(self, dev):
         self.perf_stack.set_visible_child_name(dev)
-        self.perf_pages.set_visible_child_name("detail")
+        for tile in (self.tile_cpu, self.tile_mem, self.tile_disk, self.tile_net):
+            ctx = tile.btn.get_style_context()
+            (ctx.add_class if tile.dev == dev else ctx.remove_class)("active")
 
     def close_device(self):
-        self.perf_pages.set_visible_child_name("devices")
+        pass
 
     def tile_filter(self, child, *data):
         q = self.query
@@ -1222,7 +1683,8 @@ class MainWindow(Gtk.ApplicationWindow):
             ghz = 0.0
         up = time.time() - psutil.boot_time()
         s = self.pan_cpu.stats
-        self.pan_cpu.set_bar(cpu / 100.0)
+        self.pan_cpu.graph.push(cpu / 100.0)
+        self.tile_cpu.graph.push(cpu / 100.0)
         s["utilization"].set(f"{cpu:.0f}%")
         s["speed"].set(f"{ghz:.2f} GHz" if ghz else "—")
         s["processes"].set(str(nproc))
@@ -1239,7 +1701,8 @@ class MainWindow(Gtk.ApplicationWindow):
         vm = psutil.virtual_memory()
         used = vm.total - vm.available
         cached = getattr(vm, "cached", 0)
-        self.pan_mem.set_bar(vm.percent / 100.0)
+        self.pan_mem.graph.push(vm.percent / 100.0)
+        self.tile_mem.graph.push(vm.percent / 100.0)
         s = self.pan_mem.stats
         s["in_use"].set(fmt_bytes(used))
         s["available"].set(fmt_bytes(vm.available))
@@ -1255,7 +1718,7 @@ class MainWindow(Gtk.ApplicationWindow):
             mr["swap"].set(sw.percent / 100.0, f"{fmt_bytes(sw.used)} / {fmt_bytes(sw.total)}")
         except Exception:
             mr["swap"].set(0.0, "—")
-        self.tile_mem.set_sub(f"{fmt_bytes(used)} / {fmt_bytes(vm.total)}  ({vm.percent:.0f}%)")
+        self.tile_mem.set_sub(f"{fmt_bytes(used)} / {fmt_bytes(vm.total)}\n({vm.percent:.0f}%)")
 
         act = rd = wr = 0.0
         dio = psutil.disk_io_counters()
@@ -1268,7 +1731,8 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 act = min(100.0, (rd + wr) / (100 * 1024 * 1024) * 100.0)
         self.prev_dio = dio
-        self.pan_disk.set_bar(act / 100.0)
+        self.pan_disk.graph.push(act / 100.0)
+        self.tile_disk.graph.push(act / 100.0)
         s = self.pan_disk.stats
         s["utilization"].set(f"{act:.0f}%")
         s["read"].set(fmt_rate(rd))
@@ -1283,8 +1747,6 @@ class MainWindow(Gtk.ApplicationWindow):
             if new_if != self.iface:
                 self.iface, self.prev_nio = new_if, None
             self.net_kind = self.iface_kind(self.iface)
-            self.tile_net.icon.set_kind(self.net_kind)
-            self.pan_net.icon.set_kind(self.net_kind)
             self.pan_net.sub.set_text(self.iface or "")
         up_r = dn_r = 0.0
         try:
@@ -1296,6 +1758,8 @@ class MainWindow(Gtk.ApplicationWindow):
             up_r = max(0.0, (nio.bytes_sent - p.bytes_sent) / dt)
             dn_r = max(0.0, (nio.bytes_recv - p.bytes_recv) / dt)
         self.prev_nio = nio
+        self.pan_net.graph.push(dn_r + up_r)
+        self.tile_net.graph.push(dn_r + up_r)
         s = self.pan_net.stats
         s["sent"].set(fmt_rate(up_r))
         s["received"].set(fmt_rate(dn_r))
@@ -1307,8 +1771,9 @@ class MainWindow(Gtk.ApplicationWindow):
                     break
         except Exception:
             pass
-        s["address"].set(ip)
-        self.tile_net.set_sub(f"{self.iface or '—'}  ·  ↑ {fmt_rate(up_r)}  ↓ {fmt_rate(dn_r)}")
+        self.net_ip = ip
+        s["address"].set(HIDDEN_IP if self.cfg.get("hide_ip") and ip != "—" else ip)
+        self.tile_net.set_sub(f"{self.iface or '—'}\n↑ {fmt_rate(up_r)}  ↓ {fmt_rate(dn_r)}")
         if self.tick_n % 2 == 0:
             self.refresh_adapters()
 
@@ -1567,34 +2032,87 @@ class MainWindow(Gtk.ApplicationWindow):
         self._lock = False
         self.upd_state, self.upd_msg, self.upd_run_failed = "idle", "", False
 
-        self.settings_btn = Gtk.MenuButton()
+        self.settings_btn = Gtk.Button()
         self.settings_btn.get_style_context().add_class("nav-settings")
         bx = Gtk.Box(spacing=12)
-        bx.pack_start(Gtk.Image.new_from_icon_name("preferences-system-symbolic", Gtk.IconSize.MENU),
+        bx.pack_start(side_icon("settings"),
                       False, False, 0)
         lbl = Gtk.Label(xalign=0)
         self.reg(lambda: lbl.set_text(self.t("settings")))
         bx.pack_start(lbl, True, True, 0)
         self.settings_btn.add(bx)
 
-        pop = Gtk.Popover()
         self.set_stack = Gtk.Stack()
         self.set_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         self.set_stack.set_transition_duration(160)
         self.set_stack.set_vhomogeneous(False)
         self.set_stack.set_interpolate_size(True)
 
-        main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        main.set_border_width(16)
-        main.set_size_request(460, -1)
-        title = Gtk.Label(xalign=0)
-        title.get_style_context().add_class("section-title")
-        self.reg(lambda: title.set_text(self.t("settings")))
-        main.pack_start(title, False, False, 0)
+        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        column.set_size_request(460, -1)
+        column.set_halign(Gtk.Align.CENTER)
+        column.set_margin_end(12)
 
-        main.pack_start(self.caption("language"), False, False, 0)
+        def tr(ru, en):
+            return ru if self.lang == "ru" else en
+
+        def text(getter, cls=None, center=False):
+            label = Gtk.Label(xalign=0.5 if center else 0)
+            label.set_line_wrap(True)
+            label.set_max_width_chars(48)
+            if center:
+                label.set_justify(Gtk.Justification.CENTER)
+            if cls:
+                label.get_style_context().add_class(cls)
+            self.reg(lambda: label.set_text(getter()))
+            return label
+
+        def heading(getter):
+            label = text(getter, "group-title")
+            label.set_margin_top(10)
+            column.pack_start(label, False, False, 0)
+
+        def group():
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            box.get_style_context().add_class("card")
+            box.get_style_context().add_class("group")
+            column.pack_start(box, False, False, 0)
+            return box
+
+        def link_row(box, title, value, url):
+            if box.get_children():
+                box.pack_start(Gtk.Separator(), False, False, 0)
+            row = Gtk.Button()
+            row.get_style_context().add_class("setrow")
+            line = Gtk.Box(spacing=12)
+            words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            words.pack_start(text(title), False, False, 0)
+            words.pack_start(text(lambda: value, "dim"), False, False, 0)
+            line.pack_start(words, True, True, 0)
+            line.pack_end(Gtk.Image.new_from_icon_name("go-next-symbolic", Gtk.IconSize.MENU), False, False, 0)
+            row.add(line)
+            row.connect("clicked", lambda _: Gtk.show_uri_on_window(self, url, Gdk.CURRENT_TIME))
+            box.pack_start(row, False, False, 0)
+
+        # карточка приложения
+        hero = group()
+        hero.get_style_context().add_class("hero-card")
+        hero.set_spacing(4)
+        logo = Gtk.Image.new_from_icon_name(ICON_NAME, Gtk.IconSize.DIALOG)
+        logo.set_pixel_size(80)
+        hero.pack_start(logo, False, False, 6)
+        hero.pack_start(text(lambda: APP_NAME, "app-name", True), False, False, 0)
+        hero.pack_start(text(lambda: tr("Версия ", "Version ") + APP_VERSION.lstrip("v"), "dim", True),
+                        False, False, 0)
+        hero.pack_start(text(lambda: tr(
+            "Диспетчер задач для Linux: процессы, производительность, автозагрузка, пользователи и службы.",
+            "A task manager for Linux: processes, performance, startup apps, users and services."),
+            None, True), False, False, 8)
+
+        heading(lambda: self.t("language"))
+        lang_group = group()
         pick = Gtk.Button()
-        pick.get_style_context().add_class("lang-pick")
+        pick.get_style_context().add_class("setrow")
         pb = Gtk.Box(spacing=10)
         self.lang_flag = FlagImage(self.lang, 24, 16)
         self.lang_name = Gtk.Label(xalign=0)
@@ -1606,14 +2124,17 @@ class MainWindow(Gtk.ApplicationWindow):
         pb.pack_start(Gtk.Image.new_from_icon_name("go-next-symbolic", Gtk.IconSize.MENU), False, False, 0)
         pick.add(pb)
         pick.connect("clicked", lambda b: self.set_stack.set_visible_child_name("lang"))
-        main.pack_start(pick, False, False, 0)
+        lang_group.pack_start(pick, False, False, 0)
 
-        main.pack_start(Gtk.Separator(), False, False, 4)
-        main.pack_start(self.caption("updates"), False, False, 0)
+        heading(lambda: self.t("updates"))
+        upd = group()
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        inner.set_border_width(14)
+        upd.pack_start(inner, False, False, 0)
         self.upd_label = Gtk.Label(xalign=0)
         self.upd_label.set_line_wrap(True)
-        self.upd_label.set_max_width_chars(52)
-        main.pack_start(self.upd_label, False, False, 0)
+        self.upd_label.set_max_width_chars(48)
+        inner.pack_start(self.upd_label, False, False, 0)
         ubox = Gtk.Box(spacing=8)
         self.upd_check_btn = Gtk.Button()
         self.upd_check_btn.connect("clicked", lambda b: self.upd_check())
@@ -1623,18 +2144,19 @@ class MainWindow(Gtk.ApplicationWindow):
         self.upd_restart_btn.connect("clicked", lambda b: self.restart_app())
         for b in (self.upd_check_btn, self.upd_go_btn, self.upd_restart_btn):
             ubox.pack_start(b, False, False, 0)
-        main.pack_start(ubox, False, False, 0)
+        inner.pack_start(ubox, False, False, 0)
 
-        main.pack_start(Gtk.Separator(), False, False, 4)
-        about = Gtk.Grid(column_spacing=16, row_spacing=6)
-        about.attach(self.caption("version"), 0, 0, 1, 1)
-        about.attach(Gtk.Label(label=VERSION_LABEL, xalign=0), 1, 0, 1, 1)
-        about.attach(self.caption("website"), 0, 1, 1, 1)
-        link = Gtk.LinkButton.new_with_label(WEBSITE, WEBSITE_LABEL)
-        link.set_halign(Gtk.Align.START)
-        link.set_relief(Gtk.ReliefStyle.NONE)
-        about.attach(link, 1, 1, 1, 1)
-        main.pack_start(about, False, False, 0)
+        heading(lambda: tr("О приложении", "About"))
+        about = group()
+        link_row(about, lambda: self.t("website"), WEBSITE_LABEL, WEBSITE)
+        link_row(about, lambda: tr("Исходный код", "Source code"), "github.com/" + GITHUB_REPO,
+                 "https://github.com/" + GITHUB_REPO)
+        link_row(about, lambda: tr("Лицензия", "License"), "GNU GPL v3",
+                 "https://www.gnu.org/licenses/gpl-3.0.html")
+
+        main = Gtk.ScrolledWindow()
+        main.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        main.add(column)
 
         lpage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         lpage.set_border_width(12)
@@ -1672,20 +2194,22 @@ class MainWindow(Gtk.ApplicationWindow):
         lsw = Gtk.ScrolledWindow()
         lsw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         lsw.set_min_content_width(440)
-        lsw.set_min_content_height(560)
+        lsw.set_min_content_height(300)
         lsw.add(self.lang_list)
         lpage.pack_start(lsw, True, True, 0)
 
         self.set_stack.add_named(main, "main")
         self.set_stack.add_named(lpage, "lang")
         self.set_stack.show_all()
-        pop.add(self.set_stack)
-        pop.connect("closed", lambda p: self.set_stack.set_visible_child_full("main", Gtk.StackTransitionType.NONE))
-        pop.set_position(Gtk.PositionType.TOP)
-        self.settings_btn.set_popover(pop)
-        self.settings_btn.set_direction(Gtk.ArrowType.UP)
+        self.settings_btn.connect("clicked", lambda b: self.show_settings())
 
         self.render_upd()
+
+    def show_settings(self):
+        self.nav.unselect_all()
+        self.settings_btn.get_style_context().add_class("active")
+        self.set_stack.set_visible_child_name("main")
+        self.stack.set_visible_child_name("settings")
 
     def update_settings_state(self):
         self.render_upd()
@@ -1991,6 +2515,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def on_nav(self, lb, row):
         if not row:
             return
+        self.settings_btn.get_style_context().remove_class("active")
         self.stack.set_visible_child_name(row.page)
         if row.page == "startup":
             self.refresh_startup()
